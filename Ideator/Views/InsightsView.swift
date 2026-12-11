@@ -1,13 +1,13 @@
 import SwiftUI
 
 struct InsightsView: View {
-    @State private var completedLists: [IdeaList] = []
-    @State private var streakManager = StreakManager.shared
+    @State private var insights = IdeaInsights()
+    @State private var draftCount = 0
 
     var body: some View {
         NavigationStack {
             ScrollView(.vertical, showsIndicators: true) {
-                if completedLists.isEmpty {
+                if insights.listCount == 0 {
                     emptyStateView
                 } else {
                     VStack(spacing: 24) {
@@ -22,13 +22,22 @@ struct InsightsView: View {
             }
             .navigationTitle("Insights")
             .navigationBarTitleDisplayMode(.inline)
-            .onAppear { loadData() }
+            .onAppear {
+                loadHistory()
+                draftCount = PersistenceManager.shared.loadDrafts().count
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .completedListsChanged)) { _ in loadHistory() }
+            .onReceive(NotificationCenter.default.publisher(for: .externalIdeasImported)) { _ in loadHistory() }
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in loadHistory() }
+            .onReceive(NotificationCenter.default.publisher(for: .draftsChanged)) { _ in
+                draftCount = PersistenceManager.shared.loadDrafts().count
+            }
         }
     }
 
-    private func loadData() {
-        completedLists = PersistenceManager.shared.loadCompleted()
-            .filter { $0.isComplete }
+    private func loadHistory() {
+        let persistence = PersistenceManager.shared
+        insights = IdeaInsights(completed: persistence.loadCompleted(), starredKeys: persistence.loadStarredIdeaKeys())
     }
 
     // MARK: - Empty State
@@ -57,13 +66,10 @@ struct InsightsView: View {
     // MARK: - Summary Cards
 
     private var summaryCardsSection: some View {
-        let totalIdeas = completedLists.reduce(0) { $0 + $1.ideas.filter { !$0.isEmpty }.count }
-        let avgPerList = completedLists.isEmpty ? 0.0 : Double(totalIdeas) / Double(completedLists.count)
-        let starredCount = PersistenceManager.shared.loadStarredIdeaKeys().count
-        let draftCount = PersistenceManager.shared.loadDrafts().count
-        let completionRate = (completedLists.count + draftCount) > 0
-            ? Double(completedLists.count) / Double(completedLists.count + draftCount) * 100
-            : 0.0
+        let totalIdeas = insights.totalIdeas
+        let avgPerList = Double(totalIdeas) / Double(max(1, insights.listCount))
+        let starredCount = insights.starredCount
+        let completionRate = Double(insights.listCount) / Double(max(1, insights.listCount + draftCount)) * 100
 
         return LazyVGrid(columns: [
             GridItem(.flexible(), spacing: 12),
@@ -78,7 +84,7 @@ struct InsightsView: View {
             StatCard(
                 icon: "list.bullet.rectangle.fill",
                 iconColor: .blue,
-                value: "\(completedLists.count)",
+                value: "\(insights.listCount)",
                 label: "Lists Completed"
             )
             StatCard(
@@ -108,13 +114,7 @@ struct InsightsView: View {
         let totalDays = 12 * 7 + daysSinceSunday + 1
         let startDate = calendar.date(byAdding: .day, value: -(totalDays - 1), to: today) ?? today
 
-        // Build counts by day
-        var countsByDay: [Date: Int] = [:]
-        for list in completedLists {
-            let day = calendar.startOfDay(for: list.modifiedDate)
-            countsByDay[day, default: 0] += 1
-        }
-
+        let countsByDay = insights.countsByDay
         let maxCount = countsByDay.values.max() ?? 1
         let weekLabels = ["S", "M", "T", "W", "T", "F", "S"]
 
@@ -217,19 +217,13 @@ struct InsightsView: View {
         for i in (0..<weeks).reversed() {
             let weekStart = calendar.date(byAdding: .weekOfYear, value: -i, to: today)
                 .flatMap { calendar.dateInterval(of: .weekOfYear, for: $0)?.start } ?? today
-            let weekEnd = calendar.date(byAdding: .day, value: 7, to: weekStart) ?? today
+            let count = insights.weeklyCount(starting: weekStart, calendar: calendar)
 
-            let count = completedLists.filter { list in
-                let day = calendar.startOfDay(for: list.modifiedDate)
-                return day >= weekStart && day < weekEnd
-            }.count
-
-            let monthDay = calendar.component(.day, from: weekStart)
-            let month = calendar.shortMonthSymbols[calendar.component(.month, from: weekStart) - 1]
-            weeklyData.append((label: "\(month) \(monthDay)", count: count))
+            let label = weekStart.formatted(.dateTime.month(.abbreviated).day())
+            weeklyData.append((label: label, count: count))
         }
 
-        let maxWeekly = weeklyData.map(\.count).max() ?? 1
+        let maxWeekly = max(1, weeklyData.map(\.count).max() ?? 0)
 
         return VStack(alignment: .leading, spacing: 12) {
             Text("Weekly Trend")
@@ -274,15 +268,7 @@ struct InsightsView: View {
     // MARK: - Top Categories
 
     private var topCategoriesSection: some View {
-        var categoryCounts: [String: (count: Int, icon: String, color: String)] = [:]
-        for list in completedLists {
-            let cat = list.prompt.flexibleCategory
-            let entry = categoryCounts[cat.name] ?? (count: 0, icon: cat.icon, color: cat.color)
-            categoryCounts[cat.name] = (count: entry.count + 1, icon: entry.icon, color: entry.color)
-        }
-
-        let sorted = categoryCounts.sorted { $0.value.count > $1.value.count }
-        let topCategories = Array(sorted.prefix(6))
+        let topCategories = insights.topCategories
         let maxCatCount = topCategories.first?.value.count ?? 1
 
         return VStack(alignment: .leading, spacing: 12) {
@@ -326,13 +312,7 @@ struct InsightsView: View {
     private var bestDaySection: some View {
         let calendar = Calendar.current
         let dayNames = calendar.shortWeekdaySymbols
-        var dayCounts = [Int](repeating: 0, count: 7)
-
-        for list in completedLists {
-            let weekday = calendar.component(.weekday, from: list.modifiedDate) - 1
-            dayCounts[weekday] += 1
-        }
-
+        let dayCounts = insights.weekdayCounts
         let maxDay = dayCounts.max() ?? 1
         let bestDayIndex = dayCounts.firstIndex(of: maxDay) ?? 0
 
