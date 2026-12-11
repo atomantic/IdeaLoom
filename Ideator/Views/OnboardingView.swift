@@ -139,7 +139,7 @@ struct OnboardingView: View {
                     .multilineTextAlignment(.center)
             }
 
-            Text("10 prompts a day. Yours alone. Export wherever you keep notes.")
+            Text("10 ideas a day. Yours alone. Export wherever you keep notes.")
                 .font(.subheadline)
                 .foregroundColor(.secondary)
                 .multilineTextAlignment(.center)
@@ -149,12 +149,12 @@ struct OnboardingView: View {
                 privacyBullet(
                     icon: "lock.shield.fill",
                     title: "Private by design",
-                    detail: "No accounts, no servers, no telemetry. Your ideas stay on your device."
+                    detail: "No account required. Your ideas stay on this device unless you share or sync them."
                 )
                 privacyBullet(
                     icon: "icloud.fill",
-                    title: "Synced through your iCloud",
-                    detail: "Your prompts and history sync across your iPhone, iPad, and Mac via your own iCloud."
+                    title: "Optional Obsidian sync",
+                    detail: "Choose a vault in Settings to save lists as Markdown, including in iCloud Drive."
                 )
                 privacyBullet(
                     icon: "square.and.arrow.up",

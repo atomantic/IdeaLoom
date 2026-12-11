@@ -96,8 +96,10 @@ final class PersistenceManager {
     /// Merges ideas imported from the Obsidian vault. Writes storage directly
     /// instead of going through `saveDraft`/`saveCompleted` so an import doesn't
     /// bounce straight back out to the vault as a fresh write.
-    func applyImportedIdeas(_ imported: [UUID: [String]]) {
-        guard !imported.isEmpty else { return }
+    @discardableResult
+    func applyImportedIdeas(_ imported: [UUID: [String]], expecting: [UUID: IdeaList]? = nil) -> Set<UUID> {
+        guard !imported.isEmpty else { return [] }
+        var applied = Set<UUID>()
 
         var drafts: [IdeaList] = load(forKey: draftsKey) ?? []
         var completed: [IdeaList] = load(forKey: completedKey) ?? []
@@ -106,6 +108,11 @@ final class PersistenceManager {
             var changed = false
             for index in lists.indices {
                 guard let ideas = imported[lists[index].id], ideas != lists[index].ideas else { continue }
+                if let expecting {
+                    guard let prior = expecting[lists[index].id], prior.ideas == lists[index].ideas,
+                          prior.modifiedDate == lists[index].modifiedDate else { continue }
+                }
+                applied.insert(lists[index].id)
                 lists[index].ideas = ideas
                 lists[index].modifiedDate = Date()
                 changed = true
@@ -116,12 +123,13 @@ final class PersistenceManager {
         let draftsChanged = apply(to: &drafts)
         let completedChanged = apply(to: &completed)
 
-        guard draftsChanged || completedChanged else { return }
+        guard draftsChanged || completedChanged else { return [] }
 
         if draftsChanged { save(drafts, forKey: draftsKey) }
         if completedChanged { save(completed, forKey: completedKey) }
         logger.info("Imported external vault changes")
         NotificationCenter.default.post(name: .externalIdeasImported, object: nil)
+        return applied
     }
 
     private func save<T: Codable>(_ object: T, forKey key: String) {
@@ -147,6 +155,7 @@ final class PersistenceManager {
     }
     
     func clearAll() {
+        sync.cancelPendingWrites()
         defaults.removeObject(forKey: draftsKey)
         defaults.removeObject(forKey: completedKey)
         defaults.removeObject(forKey: customPromptsKey)
@@ -204,7 +213,6 @@ final class PersistenceManager {
 extension Notification.Name {
     static let draftsChanged = Notification.Name("draftsChanged")
     static let completedListsChanged = Notification.Name("completedListsChanged")
-
 
     /// Posted after edits made outside the app (in the Obsidian vault) have been
     /// merged into local storage, so visible lists can reload.

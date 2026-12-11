@@ -186,7 +186,7 @@ final class PromptService {
 
     // MARK: - Favorites
 
-    private func loadFavoritePromptIds() {
+    func loadFavoritePromptIds() {
         favoritePromptIds = PersistenceManager.shared.loadFavoritePromptIds()
     }
 
