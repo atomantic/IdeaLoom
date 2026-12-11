@@ -6,6 +6,7 @@
 //
 
 import SwiftUI
+import WidgetKit
 
 @main
 struct IdeatorApp: App {
@@ -15,18 +16,18 @@ struct IdeatorApp: App {
     var body: some Scene {
         WindowGroup {
             ContentView()
-                .onOpenURL { url in
-                    guard url.scheme == "idealoom", url.host == "start" else { return }
-                    NotificationCenter.default.post(name: .widgetStartTapped, object: nil)
-                }
-                .task {
-                    syncWidgetData()
-                }
                 // Becoming active is when vault edits made elsewhere show up, and
                 // it keeps the scan off every storage read.
                 .onChange(of: scenePhase, initial: true) { _, phase in
                     guard phase == .active else { return }
                     ObsidianSyncManager.shared.importExternalChangesIfNeeded()
+                    syncWidgetData()
+                }
+                .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in
+                    syncWidgetData()
+                }
+                .onReceive(NotificationCenter.default.publisher(for: .promptsReloaded)) { _ in
+                    syncWidgetData()
                 }
                 .onReceive(NotificationCenter.default.publisher(for: .streakUpdated)) { _ in
                     syncWidgetData()
@@ -36,23 +37,18 @@ struct IdeatorApp: App {
 
     private func syncWidgetData() {
         let streakManager = StreakManager.shared
-        let status = streakManager.getStreakStatus()
-        WidgetDataStore.syncStreak(
-            current: streakManager.currentStreak,
-            longest: streakManager.longestStreak,
+        streakManager.validateStreak()
+        let snapshot = WidgetDataStore(
+            streak: streakManager.currentStreak,
+            lastCompletion: streakManager.lastCompletionDate,
             total: streakManager.totalCompletedLists,
-            completedToday: status == .completedToday
-        )
-
-        // Sync a daily prompt if needed
-        if !WidgetDataStore.isPromptFresh() {
-            if let prompt = PromptService.shared.getRandomPrompt() {
-                WidgetDataStore.syncPrompt(
-                    text: prompt.text,
-                    category: prompt.flexibleCategory.name,
-                    icon: prompt.flexibleCategory.icon
-                )
-            }
+            starting: Date()
+        ) { date in
+            guard let prompt = PromptService.shared.getDailyPrompt(for: date) else { return nil }
+            return .init(text: prompt.text, category: prompt.flexibleCategory.name, icon: prompt.flexibleCategory.icon)
+        }
+        if snapshot.saveIfChanged() {
+            WidgetCenter.shared.reloadAllTimelines()
         }
     }
 }

@@ -53,24 +53,15 @@ final class StreakManager {
         UserDefaults.standard.set(longestStreak, forKey: longestStreakKey)
         UserDefaults.standard.set(totalCompletedLists, forKey: totalCompletedKey)
 
-        if let lastDate = lastCompletionDate,
-           let dateData = try? JSONEncoder().encode(lastDate) {
-            UserDefaults.standard.set(dateData, forKey: lastCompletionKey)
+        if let lastDate = lastCompletionDate {
+            if let dateData = try? JSONEncoder().encode(lastDate) {
+                UserDefaults.standard.set(dateData, forKey: lastCompletionKey)
+            }
+        } else {
+            UserDefaults.standard.removeObject(forKey: lastCompletionKey)
         }
-
-        syncToWidget()
     }
 
-    private func syncToWidget() {
-        let status = getStreakStatus()
-        WidgetDataStore.syncStreak(
-            current: currentStreak,
-            longest: longestStreak,
-            total: totalCompletedLists,
-            completedToday: status == .completedToday
-        )
-    }
-    
     func recordCompletion() {
         let today = Calendar.current.startOfDay(for: Date())
         
@@ -82,8 +73,9 @@ final class StreakManager {
             let lastDay = Calendar.current.startOfDay(for: lastDate)
             
             if lastDay == today {
-                // Already completed today, just save the total
+                // A second list can unlock a total-based achievement.
                 saveStreakData()
+                NotificationCenter.default.post(name: .streakUpdated, object: nil)
                 return
             }
             
@@ -116,8 +108,8 @@ final class StreakManager {
         NotificationCenter.default.post(name: .streakUpdated, object: nil)
     }
 
-    private func validateStreak() {
-        guard let lastDate = lastCompletionDate else { return }
+    func validateStreak() {
+        guard currentStreak > 0, let lastDate = lastCompletionDate else { return }
         
         let lastDay = Calendar.current.startOfDay(for: lastDate)
         let today = Calendar.current.startOfDay(for: Date())
@@ -343,5 +335,4 @@ final class StreakManager {
 extension Notification.Name {
     static let ideaListCompleted = Notification.Name("ideaListCompleted")
     static let streakUpdated = Notification.Name("streakUpdated")
-    static let widgetStartTapped = Notification.Name("widgetStartTapped")
 }

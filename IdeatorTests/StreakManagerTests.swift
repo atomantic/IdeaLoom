@@ -40,6 +40,33 @@ final class StreakManagerTests: XCTestCase {
         XCTAssertEqual(manager.currentStreak, 1)
     }
 
+    func testSameDayCompletionPublishesUpdatedTotal() {
+        manager.recordCompletion()
+        let updated = expectation(forNotification: .streakUpdated, object: nil)
+        manager.recordCompletion()
+        wait(for: [updated], timeout: 1)
+        XCTAssertEqual(manager.totalCompletedLists, 2)
+        XCTAssertEqual(manager.currentStreak, 1)
+    }
+
+    func testResetStreakClearsPersistedDateButPreservesTotal() {
+        manager.recordCompletion()
+        XCTAssertNotNil(UserDefaults.standard.data(forKey: "last_completion_date"))
+        manager.resetStreak()
+        XCTAssertNil(UserDefaults.standard.data(forKey: "last_completion_date"))
+        XCTAssertEqual(manager.totalCompletedLists, 1)
+        XCTAssertEqual(manager.getStreakStatus(), .neverStarted)
+    }
+
+    func testStreakExpiresWhileAppRemainsRunning() throws {
+        manager.recordCompletion()
+        manager.lastCompletionDate = try XCTUnwrap(Calendar.current.date(byAdding: .day, value: -2, to: Date()))
+        manager.validateStreak()
+        XCTAssertEqual(manager.currentStreak, 0)
+        XCTAssertEqual(manager.longestStreak, 1)
+        XCTAssertEqual(manager.totalCompletedLists, 1)
+    }
+
     // MARK: - getStreakStatus
 
     func testGetStreakStatus_neverStarted_whenNoCompletions() {
