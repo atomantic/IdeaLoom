@@ -1,6 +1,7 @@
 import XCTest
 @testable import Ideator
 
+@MainActor
 final class ObsidianSyncManagerTests: XCTestCase {
     private let suite = "vault-" + UUID().uuidString
     private let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -66,7 +67,7 @@ final class ObsidianSyncManagerTests: XCTestCase {
         let file = try XCTUnwrap(files().first)
         try replace("2. Two", with: "2. Edited", in: file)
         let result = await syncNow()
-        XCTAssertEqual(result.synced, 1)
+        XCTAssertEqual(result.synced, 1, result.message)
         XCTAssertEqual(storage.loadDrafts().first?.ideas, ["One\n2. still one", "Edited"])
     }
 

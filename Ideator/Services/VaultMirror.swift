@@ -1,5 +1,6 @@
 import Foundation
 import CryptoKit
+import os.log
 
 /// One instance per batch, confined to the sync queue.
 struct VaultMirror {
@@ -87,7 +88,10 @@ struct VaultMirror {
             let content = try String(contentsOf: file, encoding: .utf8)
             let hash = digest(content)
             if hash != revision?.digest {
-                guard let note = parseMarkdown(content), note.id == list.id else { throw Failure.conflict }
+                guard let note = parseMarkdown(content), note.id == list.id else {
+                    Logger().warning("Vault conflict: invalid Markdown or unexpected list ID")
+                    throw Failure.conflict
+                }
                 let stamp = legacyWrites[name]
                 let date = modificationDate(file)
                 let legacyUnchanged = revision == nil && stamp != nil && date?.timeIntervalSince1970 == stamp
@@ -96,7 +100,10 @@ struct VaultMirror {
                     // list contract. Never acknowledge them as safe to overwrite.
                     let header = headerDigest(content)
                     if let revision {
-                        guard header == revision.header else { throw Failure.conflict }
+                        guard header == revision.header else {
+                            Logger().warning("Vault conflict: frontmatter or heading changed")
+                            throw Failure.conflict
+                        }
                     } else if stamp == nil {
                         guard header == headerDigest(formatMarkdown(list)) else { throw Failure.conflict }
                     }
@@ -105,7 +112,10 @@ struct VaultMirror {
                     // Only accept an external edit if local content still matches
                     // the last shared revision. Never guess a winner from clock order.
                     let legacyClean = revision == nil && stamp.map { list.modifiedDate.timeIntervalSince1970 <= $0 } == true
-                    guard local == revision?.ideas || legacyClean else { throw Failure.conflict }
+                    guard local == revision?.ideas || legacyClean else {
+                        Logger().warning("Vault conflict: local and remote ideas diverged")
+                        throw Failure.conflict
+                    }
                     return .imported(note.ideas, current)
                 }
             }
