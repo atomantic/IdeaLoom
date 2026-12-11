@@ -15,6 +15,7 @@ struct VaultMirror {
         let name: String
         let digest: Data
         let ideas: Data
+        let header: Data
         let modified: Date?
     }
 
@@ -91,7 +92,15 @@ struct VaultMirror {
                 let date = modificationDate(file)
                 let legacyUnchanged = revision == nil && stamp != nil && date?.timeIntervalSince1970 == stamp
                 if !legacyUnchanged {
-                    let current = Revision(name: name, digest: hash, ideas: try ideasDigest(note.ideas), modified: date)
+                    // User-authored frontmatter and headings are outside the numbered
+                    // list contract. Never acknowledge them as safe to overwrite.
+                    let header = headerDigest(content)
+                    if let revision {
+                        guard header == revision.header else { throw Failure.conflict }
+                    } else if stamp == nil {
+                        guard header == headerDigest(formatMarkdown(list)) else { throw Failure.conflict }
+                    }
+                    let current = Revision(name: name, digest: hash, ideas: try ideasDigest(note.ideas), header: header, modified: date)
                     if note.ideas == list.ideas { return .saved(current) }
                     // Only accept an external edit if local content still matches
                     // the last shared revision. Never guess a winner from clock order.
@@ -108,7 +117,7 @@ struct VaultMirror {
         if hash != revision?.digest || !FileManager.default.fileExists(atPath: file.path) {
             try markdown.write(to: file, atomically: true, encoding: .utf8)
         }
-        return .saved(Revision(name: name, digest: hash, ideas: local, modified: modificationDate(file)))
+        return .saved(Revision(name: name, digest: hash, ideas: local, header: headerDigest(markdown), modified: modificationDate(file)))
     }
 
     /// Only delete a tracked, unchanged mirror, never an entire user folder.
@@ -130,6 +139,12 @@ struct VaultMirror {
 
     // MARK: - Markdown Parsing
 
+    private func headerDigest(_ content: String) -> Data {
+        let lines = content.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
+        let header = lines.prefix { $0 != "*No ideas yet*" && $0.firstMatch(of: /^\d+\.\s+/) == nil }
+        return digest(header.joined(separator: "\n"))
+    }
+
     private struct ImportedIdeaList {
         let id: UUID
         let ideas: [String]
@@ -150,7 +165,7 @@ struct VaultMirror {
                 ideas.append(text)
             } else if line.hasPrefix("    "), !ideas.isEmpty {
                 ideas[ideas.count - 1] += "\n" + line.dropFirst(4)
-            } else if !line.isEmpty && !line.hasPrefix("# ") && !line.hasPrefix("> ") && line != "*No ideas yet*" {
+            } else if !line.isEmpty && (!ideas.isEmpty || (!line.hasPrefix("# ") && !line.hasPrefix("> ") && line != "*No ideas yet*")) {
                 // Unsupported structures must never turn a partial read into a destructive import.
                 return nil
             }
