@@ -12,19 +12,29 @@ final class PersistenceManager {
     private let favoritePromptIdsKey = "favorite_prompt_ids"
     private let starredIdeaKeysKey = "starred_idea_keys"
 
-    private init() {}
+    private let defaults: UserDefaults
+    private let sync: ObsidianSyncManager
+
+    init(defaults: UserDefaults = .standard, sync: ObsidianSyncManager = .shared) {
+        self.defaults = defaults
+        self.sync = sync
+    }
     
     func saveDraft(_ ideaList: IdeaList) {
         var drafts = loadDrafts()
 
-        if let index = drafts.firstIndex(where: { $0.id == ideaList.id }) {
+        let existing = drafts.firstIndex(where: { $0.id == ideaList.id })
+        if let index = existing {
             drafts[index] = ideaList
         } else {
             drafts.append(ideaList)
         }
 
         save(drafts, forKey: draftsKey)
-        ObsidianSyncManager.shared.syncIdeaList(ideaList)
+        sync.syncIdeaList(ideaList)
+        if existing == nil {
+            NotificationCenter.default.post(name: .draftsChanged, object: nil)
+        }
     }
     
     func loadDrafts() -> [IdeaList] {
@@ -32,14 +42,19 @@ final class PersistenceManager {
     }
     
     func deleteDraft(withId id: UUID) {
+        removeDraft(id: id, completing: false)
+    }
+
+    private func removeDraft(id: UUID, completing: Bool) {
         var drafts = loadDrafts()
-        let removed = drafts.first { $0.id == id }
+        guard let removed = drafts.first(where: { $0.id == id }) else { return }
         drafts.removeAll { $0.id == id }
         save(drafts, forKey: draftsKey)
 
         // Only delete from Obsidian if not also saved as completed
-        if let removed, !loadCompleted().contains(where: { $0.id == id }) {
-            ObsidianSyncManager.shared.deleteFile(for: removed)
+        NotificationCenter.default.post(name: .draftsChanged, object: nil)
+        if !completing, !loadCompleted().contains(where: { $0.id == id }) {
+            sync.deleteFile(for: removed)
         }
     }
     
@@ -53,8 +68,9 @@ final class PersistenceManager {
         }
 
         save(completed, forKey: completedKey)
-        ObsidianSyncManager.shared.syncIdeaList(ideaList)
-        deleteDraft(withId: ideaList.id)
+        sync.syncIdeaList(ideaList)
+        removeDraft(id: ideaList.id, completing: true)
+        NotificationCenter.default.post(name: .completedListsChanged, object: nil)
     }
     
     func loadCompleted() -> [IdeaList] {
@@ -68,7 +84,8 @@ final class PersistenceManager {
         save(completed, forKey: completedKey)
 
         if let removed {
-            ObsidianSyncManager.shared.deleteFile(for: removed)
+            NotificationCenter.default.post(name: .completedListsChanged, object: nil)
+            sync.deleteFile(for: removed)
         }
     }
     
@@ -85,23 +102,19 @@ final class PersistenceManager {
         var drafts: [IdeaList] = load(forKey: draftsKey) ?? []
         var completed: [IdeaList] = load(forKey: completedKey) ?? []
 
-        func apply(_ ideas: [String], toListWithId id: UUID, in lists: inout [IdeaList]) -> Bool {
-            guard let index = lists.firstIndex(where: { $0.id == id }) else { return false }
-            lists[index].ideas = ideas
-            lists[index].modifiedDate = Date()
-            return true
-        }
-
-        var draftsChanged = false
-        var completedChanged = false
-
-        for (id, ideas) in imported {
-            if apply(ideas, toListWithId: id, in: &drafts) {
-                draftsChanged = true
-            } else if apply(ideas, toListWithId: id, in: &completed) {
-                completedChanged = true
+        func apply(to lists: inout [IdeaList]) -> Bool {
+            var changed = false
+            for index in lists.indices {
+                guard let ideas = imported[lists[index].id], ideas != lists[index].ideas else { continue }
+                lists[index].ideas = ideas
+                lists[index].modifiedDate = Date()
+                changed = true
             }
+            return changed
         }
+
+        let draftsChanged = apply(to: &drafts)
+        let completedChanged = apply(to: &completed)
 
         guard draftsChanged || completedChanged else { return }
 
@@ -114,14 +127,14 @@ final class PersistenceManager {
     private func save<T: Codable>(_ object: T, forKey key: String) {
         do {
             let data = try JSONEncoder().encode(object)
-            UserDefaults.standard.set(data, forKey: key)
+            defaults.set(data, forKey: key)
         } catch {
             logger.error("Failed to save \(key): \(error.localizedDescription)")
         }
     }
     
     private func load<T: Codable>(forKey key: String) -> T? {
-        guard let data = UserDefaults.standard.data(forKey: key) else {
+        guard let data = defaults.data(forKey: key) else {
             return nil
         }
         
@@ -134,11 +147,13 @@ final class PersistenceManager {
     }
     
     func clearAll() {
-        UserDefaults.standard.removeObject(forKey: draftsKey)
-        UserDefaults.standard.removeObject(forKey: completedKey)
-        UserDefaults.standard.removeObject(forKey: customPromptsKey)
-        UserDefaults.standard.removeObject(forKey: favoritePromptIdsKey)
-        UserDefaults.standard.removeObject(forKey: starredIdeaKeysKey)
+        defaults.removeObject(forKey: draftsKey)
+        defaults.removeObject(forKey: completedKey)
+        defaults.removeObject(forKey: customPromptsKey)
+        defaults.removeObject(forKey: favoritePromptIdsKey)
+        defaults.removeObject(forKey: starredIdeaKeysKey)
+        NotificationCenter.default.post(name: .draftsChanged, object: nil)
+        NotificationCenter.default.post(name: .completedListsChanged, object: nil)
     }
 
     // MARK: - Starred Ideas (Best Ideas Collection)
@@ -149,6 +164,7 @@ final class PersistenceManager {
 
     func saveStarredIdeaKeys(_ keys: Set<String>) {
         save(keys, forKey: starredIdeaKeysKey)
+        NotificationCenter.default.post(name: .completedListsChanged, object: nil)
     }
 
     // MARK: - Favorite Prompts
@@ -186,6 +202,10 @@ final class PersistenceManager {
 // MARK: - Notification Names
 
 extension Notification.Name {
+    static let draftsChanged = Notification.Name("draftsChanged")
+    static let completedListsChanged = Notification.Name("completedListsChanged")
+
+
     /// Posted after edits made outside the app (in the Obsidian vault) have been
     /// merged into local storage, so visible lists can reload.
     static let externalIdeasImported = Notification.Name("externalIdeasImported")
