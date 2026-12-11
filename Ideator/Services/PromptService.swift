@@ -61,7 +61,8 @@ final class PromptService {
             packId: pack.id,
             packName: pack.name
         )
-        return TSVParser.parse(tsv: data, flexibleCategory: flexibleCategory)
+        let size = UserDefaults.standard.integer(forKey: "defaultListSize")
+        return TSVParser.parse(tsv: data, flexibleCategory: flexibleCategory, suggestedCount: size > 0 ? size : 10)
     }
 
     func reloadPrompts() {

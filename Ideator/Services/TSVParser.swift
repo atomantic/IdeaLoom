@@ -1,7 +1,7 @@
 import Foundation
 
 enum TSVParser {
-    static func parse(tsv: String, flexibleCategory: FlexibleCategory) -> [Prompt] {
+    static func parse(tsv: String, flexibleCategory: FlexibleCategory, suggestedCount: Int = 10) -> [Prompt] {
         let lines = tsv.components(separatedBy: .newlines)
         let dataLines = lines.dropFirst().filter { !$0.isEmpty }
         return dataLines.compactMap { line in
@@ -36,7 +36,7 @@ enum TSVParser {
             return Prompt(
                 text: text,
                 flexibleCategory: flexibleCategory,
-                suggestedCount: 10,
+                suggestedCount: suggestedCount,
                 help: help,
                 slug: slug
             )

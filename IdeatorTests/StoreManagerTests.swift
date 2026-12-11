@@ -41,10 +41,24 @@ final class StoreManagerTests: XCTestCase {
         XCTAssertFalse(manager.redeemPromoCode(""))
     }
 
-    func testProduct_nilForUnloadedPack() {
-        // Products aren't loaded in test environment
-        let product = manager.product(for: "creative-writing")
-        // May be nil in test env, just verify it doesn't crash
-        _ = product
+    func testProductForUnknownPackIsUnavailable() {
+        XCTAssertNil(manager.product(for: "not-a-bundled-pack"))
+    }
+
+    func testVerifiedTransactionRefreshesAvailablePromptsAndRevocationRemovesThem() throws {
+        let id = "creative-writing"
+        let product = manager.productId(for: id)
+        let service = PromptService.shared
+        try XCTSkipIf(manager.isPurchasedOrFree(id), "Test requires a locked pack")
+        try XCTSkipUnless(PackManager.shared.allPacks.contains { $0.id == id && $0.isEnabled })
+        func includesPack() -> Bool {
+            service.getPrompts().contains { $0.flexibleCategory.packId == id }
+        }
+        XCTAssertFalse(includesPack())
+        manager.applyTransactionUpdate(productID: product, revoked: false)
+        XCTAssertTrue(includesPack())
+        manager.applyTransactionUpdate(productID: product, revoked: true)
+        XCTAssertFalse(includesPack())
+        XCTAssertTrue(manager.isPurchasedOrFree("core"))
     }
 }

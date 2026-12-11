@@ -60,10 +60,12 @@ final class PromptViewModelTests: XCTestCase {
     }
 
     func testIsPromptUsed_defaultsFalse() {
-        let prompt = vm.prompts.first!
-        // Fresh prompts should not be marked used (may vary if tests share state)
-        // Just verify the method works without crash
-        _ = vm.isPromptUsed(prompt)
+        let prompt = Prompt(text: UUID().uuidString, category: .creative)
+        XCTAssertFalse(vm.isPromptUsed(prompt))
+        vm.markPromptAsUsed(prompt)
+        XCTAssertTrue(vm.isPromptUsed(prompt))
+        vm.unmarkPromptAsUsed(prompt)
+        XCTAssertFalse(vm.isPromptUsed(prompt))
     }
 
     func testGetUnusedPromptsCount_returnsPositive() {

@@ -39,7 +39,7 @@ final class StoreManager {
         "net.shadowpuppet.ideator.pack.wellness",
     ]
 
-    nonisolated(unsafe) private var transactionListener: Task<Void, Never>?
+    @ObservationIgnored private var transactionListener: Task<Void, Never>?
 
     private init() {
         // Load grandfathered packs from UserDefaults
@@ -237,15 +237,32 @@ final class StoreManager {
     }
 
     func refreshPurchaseState() async {
-        // Check all current entitlements
+        let before = purchasedPacks
         for await result in Transaction.currentEntitlements {
             do {
                 let transaction = try Self.checkVerified(result)
-                purchasedPacks.insert(packId(from: transaction.productID))
+                if purchasablePackIds.contains(transaction.productID), transaction.revocationDate == nil {
+                    purchasedPacks.insert(packId(from: transaction.productID))
+                }
             } catch {
                 logger.error("🛒 failed to verify transaction: \(error.localizedDescription)")
             }
         }
+        // PromptService can finish launching before StoreKit returns its first
+        // entitlement. Refresh the active catalog when ownership changes.
+        if before != purchasedPacks { PromptService.shared.reloadPrompts() }
+    }
+
+    func applyTransactionUpdate(productID: String, revoked: Bool) {
+        guard purchasablePackIds.contains(productID) else { return }
+        let id = packId(from: productID)
+        let wasAvailable = purchasedPacks.contains(id)
+        if revoked && !isPromoUnlocked && !grandfatheredPacks.contains(id) {
+            purchasedPacks.remove(id)
+        } else {
+            purchasedPacks.insert(id)
+        }
+        if wasAvailable != purchasedPacks.contains(id) { PromptService.shared.reloadPrompts() }
     }
 
     /// Listens for transaction updates (renewals, revocations) for the app's lifetime.
@@ -257,16 +274,7 @@ final class StoreManager {
             for await result in Transaction.updates {
                 guard let self else { return }
                 guard let transaction = try? Self.checkVerified(result) else { continue }
-                let packId = self.packId(from: transaction.productID)
-
-                await MainActor.run {
-                    if transaction.revocationDate != nil {
-                        self.purchasedPacks.remove(packId)
-                    } else {
-                        self.purchasedPacks.insert(packId)
-                    }
-                }
-
+                await self.applyTransactionUpdate(productID: transaction.productID, revoked: transaction.revocationDate != nil)
                 await transaction.finish()
             }
         }

@@ -93,6 +93,7 @@ struct GeneralSettingsView: View {
                     Text("15 ideas").tag(15)
                     Text("20 ideas").tag(20)
                 }
+                .onChange(of: defaultListSize) { PromptService.shared.reloadPrompts() }
 
                 Toggle("Daily Prompt Notifications", isOn: $enableNotifications)
                     .onChange(of: enableNotifications) { _, newValue in

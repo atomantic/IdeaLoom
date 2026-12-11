@@ -186,4 +186,19 @@ final class PromptServiceTests: XCTestCase {
         XCTAssertLessThanOrEqual(count, total)
         XCTAssertGreaterThanOrEqual(count, 0)
     }
+
+    func testListSizePreferenceAppliesToPackPromptsWithoutChangingIdentity() throws {
+        let defaults = UserDefaults.standard
+        let previous = defaults.object(forKey: "defaultListSize")
+        defer {
+            defaults.set(previous, forKey: "defaultListSize")
+            service.reloadPrompts()
+        }
+        let original = try XCTUnwrap(service.getPrompts().first)
+        defaults.set(15, forKey: "defaultListSize")
+        service.reloadPrompts()
+        let updated = try XCTUnwrap(service.getPrompts().first)
+        XCTAssertEqual(updated.suggestedCount, 15)
+        XCTAssertEqual(updated.id, original.id)
+    }
 }
