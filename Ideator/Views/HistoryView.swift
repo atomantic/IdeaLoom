@@ -56,7 +56,6 @@ struct HistoryView: View {
                                     HistoryCalendarView(
                                         month: $calendarMonth,
                                         listsByDay: groupListsByDay(filteredLists),
-                                        onSelectList: { list in selectedList = list },
                                         onSelectDay: { date in
                                             daySelection = DaySelection(date: date)
                                         }
@@ -73,7 +72,7 @@ struct HistoryView: View {
                                 DayListsSheet(
                                     date: date,
                                     lists: groupListsByDay(filteredLists)[Calendar.current.startOfDay(for: date)] ?? [],
-                                    onOpen: { list in selectedList = list }
+                                    onUpdate: { _ in loadHistory() }
                                 )
                             }
                         }
@@ -160,7 +159,7 @@ struct HistoryView: View {
             .onReceive(NotificationCenter.default.publisher(for: .externalIdeasImported)) { _ in
                 loadHistory()
             }
-            .onChange(of: searchText) { newValue in
+            .onChange(of: searchText) { _, newValue in
                 if newValue.isEmpty {
                     if let prev = lastViewModeBeforeSearch {
                         viewMode = prev
@@ -217,7 +216,7 @@ struct HistoryView: View {
     
     private func loadHistory() {
         completedLists = PersistenceManager.shared.loadCompleted()
-            .sorted { ($0.modifiedDate) > ($1.modifiedDate) }
+            .sorted { $0.completionDate > $1.completionDate }
     }
     
     private func deleteLists(at offsets: IndexSet) {
@@ -229,8 +228,7 @@ struct HistoryView: View {
 }
 
 private func completionDay(for list: IdeaList) -> Date {
-    // Prefer modifiedDate as completion timestamp; fallback to createdDate
-    let date = list.modifiedDate
+    let date = list.completionDate
     return Calendar.current.startOfDay(for: date)
 }
 
@@ -248,7 +246,6 @@ enum ViewMode { case list, calendar }
 struct HistoryCalendarView: View {
     @Binding var month: Date
     let listsByDay: [Date: [IdeaList]]
-    let onSelectList: (IdeaList) -> Void
     let onSelectDay: (Date) -> Void
     
     private var monthInterval: DateInterval {
@@ -296,7 +293,7 @@ struct HistoryCalendarView: View {
             
             // Weekday headers
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 4), count: 7), spacing: 6) {
-                ForEach(weekdaySymbols, id: \.self) { wd in
+                ForEach(Array(weekdaySymbols.enumerated()), id: \.offset) { _, wd in
                     Text(wd.uppercased())
                         .font(.caption2)
                         .foregroundColor(.secondary)
@@ -382,13 +379,17 @@ private struct DaySelection: Identifiable, Equatable {
 private struct DayListsSheet: View {
     let date: Date
     let lists: [IdeaList]
-    let onOpen: (IdeaList) -> Void
+    let onUpdate: (IdeaList) -> Void
+    @State private var selected: IdeaList?
     @Environment(\.dismiss) private var dismiss
     
     var body: some View {
         NavigationStack {
             List(lists) { list in
-                HistoryRow(ideaList: list) { onOpen(list) }
+                HistoryRow(ideaList: list) { selected = list }
+            }
+            .sheet(item: $selected) { list in
+                IdeaListDetailView(ideaList: list, onUpdate: onUpdate)
             }
             .navigationTitle(date.formatted(date: .abbreviated, time: .omitted))
             .toolbar {
@@ -427,7 +428,7 @@ struct HistoryRow: View {
                         .font(.caption)
                 }
                 
-                Text(ideaList.createdDate.formatted(date: .long, time: .shortened))
+                Text(ideaList.completionDate.formatted(date: .long, time: .shortened))
                     .font(.caption)
                     .foregroundColor(.secondary)
                 

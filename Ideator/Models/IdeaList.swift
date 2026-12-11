@@ -7,6 +7,10 @@ struct IdeaList: Identifiable, Codable {
     let createdDate: Date
     var modifiedDate: Date
     var isComplete: Bool
+    // Older lists used the last edit date as their completion date. Preserve
+    // that value before the first local edit or import after upgrading.
+    var completedAt: Date?
+    var completionDate: Date { completedAt ?? modifiedDate }
     
     init(
         id: UUID = UUID(),

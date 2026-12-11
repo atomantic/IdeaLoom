@@ -171,6 +171,21 @@ final class PersistenceManagerTests: XCTestCase {
         wait(for: [unexpected], timeout: 0.2)
     }
 
+    func testCompletionDaySurvivesLocalEditsAndVaultImportsForLegacyLists() throws {
+        let date = Date(timeIntervalSince1970: 123456)
+        var list = IdeaList(prompt: makePrompt(), ideas: ["Old"], modifiedDate: date, isComplete: true)
+        let legacy = try JSONEncoder().encode([list])
+        UserDefaults.standard.set(legacy, forKey: "ideator_completed")
+        manager.applyImportedIdeas([list.id: ["From vault"]])
+        let imported = try XCTUnwrap(manager.loadCompleted().first)
+        XCTAssertEqual(imported.completionDate, date)
+        XCTAssertGreaterThan(imported.modifiedDate, date)
+        list.ideas = ["Edited"]
+        list.modifiedDate = Date()
+        manager.saveCompleted(list)
+        XCTAssertEqual(manager.loadCompleted().first?.completionDate, date)
+    }
+
     // MARK: - clearAll
 
     func testClearAll_removesEverything() {

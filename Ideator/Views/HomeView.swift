@@ -435,7 +435,7 @@ struct HomeView: View {
         let prompt = promptViewModel.getDailyPrompt()
         dailyPrompt = prompt
         dailyPromptCompleted = completed.contains { list in
-            list.isComplete && list.prompt.id == prompt?.id && calendar.isDateInToday(list.modifiedDate)
+            list.isComplete && list.prompt.id == prompt?.id && calendar.isDateInToday(list.completionDate)
         }
         bestIdeas = BestIdea.collect(from: completed, starredKeys: persistence.loadStarredIdeaKeys())
     }

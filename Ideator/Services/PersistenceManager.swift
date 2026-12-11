@@ -60,15 +60,17 @@ final class PersistenceManager {
     
     func saveCompleted(_ ideaList: IdeaList) {
         var completed = loadCompleted()
-
+        var saved = ideaList
         if let index = completed.firstIndex(where: { $0.id == ideaList.id }) {
-            completed[index] = ideaList
+            saved.completedAt = completed[index].completionDate
+            completed[index] = saved
         } else {
-            completed.append(ideaList)
+            saved.completedAt = ideaList.completionDate
+            completed.append(saved)
         }
 
         save(completed, forKey: completedKey)
-        sync.syncIdeaList(ideaList)
+        sync.syncIdeaList(saved)
         removeDraft(id: ideaList.id, completing: true)
         NotificationCenter.default.post(name: .completedListsChanged, object: nil)
     }
@@ -114,6 +116,9 @@ final class PersistenceManager {
                 }
                 applied.insert(lists[index].id)
                 lists[index].ideas = ideas
+                if lists[index].isComplete {
+                    lists[index].completedAt = lists[index].completionDate
+                }
                 lists[index].modifiedDate = Date()
                 changed = true
             }

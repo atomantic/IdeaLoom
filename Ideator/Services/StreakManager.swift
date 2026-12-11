@@ -138,8 +138,7 @@ final class StreakManager {
         // Build set of unique completion days
         let calendar = Calendar.current
         let completionDays: Set<Date> = Set(completed.map { list in
-            // Prefer modifiedDate as completion timestamp; fallback to createdDate
-            let date = list.modifiedDate
+            let date = list.completionDate
             return calendar.startOfDay(for: date)
         })
 

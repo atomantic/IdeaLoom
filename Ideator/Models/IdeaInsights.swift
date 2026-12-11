@@ -19,7 +19,7 @@ struct IdeaInsights {
                 totalIdeas += 1
             }
 
-            let day = calendar.startOfDay(for: list.modifiedDate)
+            let day = calendar.startOfDay(for: list.completionDate)
             countsByDay[day, default: 0] += 1
             weekdayCounts[calendar.component(.weekday, from: day) - 1] += 1
             let category = list.prompt.flexibleCategory
