@@ -13,39 +13,40 @@ class IdeaListViewModel {
     init() {}
     
     func startNewList(with prompt: Prompt) {
-        let existingDraft = persistenceManager.getDraft(for: prompt)
-        
-        if let draft = existingDraft {
-            currentIdeaList = draft
-            ideas = draft.ideas
-        } else {
-            ideas = []  // Start with empty array instead of pre-filled
-            currentIdeaList = IdeaList(
-                prompt: prompt,
-                ideas: ideas
-            )
-        }
-        
+        resumeDraft(persistenceManager.getDraft(for: prompt) ?? IdeaList(prompt: prompt))
+    }
+
+    func resumeDraft(_ draft: IdeaList) {
+        currentIdeaList = draft
+        ideas = draft.ideas
         isComplete = false
     }
-    
+
+    func refreshAfterImport() {
+        guard let current = currentIdeaList else { return }
+        let lists = isComplete ? persistenceManager.loadCompleted() : persistenceManager.loadDrafts()
+        guard let updated = lists.first(where: { $0.id == current.id }), updated.ideas != ideas else { return }
+        currentIdeaList = updated
+        ideas = updated.ideas
+    }
+
     @discardableResult
     func addIdea(_ text: String) -> Bool {
-        guard !isDuplicate(text) else { return false }
+        guard !isComplete, !isDuplicate(text) else { return false }
         ideas.append(text)
         saveDraft()
         return true
     }
     
     func removeIdea(at index: Int) {
-        guard index < ideas.count else { return }
+        guard !isComplete, ideas.indices.contains(index) else { return }
         ideas.remove(at: index)
         saveDraft()
     }
     
     @discardableResult
     func updateIdea(at index: Int, with text: String) -> Bool {
-        guard index < ideas.count else { return true }
+        guard !isComplete, ideas.indices.contains(index) else { return true }
         guard !isDuplicate(text, excludingIndex: index) else { return false }
         ideas[index] = text
         saveDraft()
@@ -69,21 +70,21 @@ class IdeaListViewModel {
     }
     
     func saveDraft() {
-        guard var ideaList = currentIdeaList else { return }
+        guard !isComplete, var ideaList = currentIdeaList else { return }
         ideaList.ideas = ideas
         ideaList.modifiedDate = Date()
-        ideaList.isComplete = checkIfComplete()
+        // Reaching the target only enables Done. Until then the vault mirrors a draft.
+        ideaList.isComplete = false
         currentIdeaList = ideaList
         persistenceManager.saveDraft(ideaList)
     }
     
     func checkIfComplete() -> Bool {
-        // All ideas in the array are now filled (no empty placeholders)
-        return ideas.count >= (currentIdeaList?.prompt.suggestedCount ?? 10)
+        getProgress() >= 1
     }
     
     func markAsComplete() {
-        guard var ideaList = currentIdeaList else { return }
+        guard !isComplete, checkIfComplete(), var ideaList = currentIdeaList else { return }
         ideaList.isComplete = true
         // Ensure completion timestamp captured
         ideaList.modifiedDate = Date()
@@ -109,7 +110,6 @@ class IdeaListViewModel {
     }
     
     func getProgress() -> Double {
-        // Since we're now using a dynamic list, count all ideas (they're all filled)
-        return Double(ideas.count) / Double(currentIdeaList?.prompt.suggestedCount ?? 10)
+        IdeaList.progress(for: ideas, target: currentIdeaList?.prompt.suggestedCount ?? 10)
     }
 }

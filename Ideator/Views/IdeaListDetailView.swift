@@ -7,6 +7,8 @@ struct IdeaListDetailView: View {
     @State private var lastSavedList: IdeaList
     @State private var showingShareSheet = false
     @State private var isEditing = false
+    @State private var hasImportedChanges = false
+    @State private var confirmOverwrite = false
     @State private var editMode: EditMode = .inactive
     @State private var ideaIdentifiers: [UUID] = []
     @State private var starredKeys: Set<String> = PersistenceManager.shared.loadStarredIdeaKeys()
@@ -45,7 +47,11 @@ struct IdeaListDetailView: View {
                 ToolbarItemGroup(placement: .navigationBarTrailing) {
                     if isEditing {
                         Button("Save") {
-                            saveChanges()
+                            if hasImportedChanges {
+                                confirmOverwrite = true
+                            } else {
+                                saveChanges()
+                            }
                         }
                         .disabled(!hasChanges)
                     } else {
@@ -70,7 +76,26 @@ struct IdeaListDetailView: View {
                 ShareSheet(activityItems: [editableList.formattedForExport])
             }
         }
-        .onChange(of: isEditing) { editing in
+        .interactiveDismissDisabled(hasChanges)
+        .onReceive(NotificationCenter.default.publisher(for: .externalIdeasImported)) { _ in
+            guard let updated = PersistenceManager.shared.loadCompleted().first(where: { $0.id == editableList.id }),
+                  updated.ideas != lastSavedList.ideas else { return }
+            let preserveEdits = isEditing && hasChanges && editableList.ideas != updated.ideas
+            lastSavedList = updated
+            hasImportedChanges = preserveEdits
+            if !preserveEdits {
+                editableList = updated
+                ideaIdentifiers = updated.ideas.map { _ in UUID() }
+            }
+        }
+        .alert("Replace changes from Obsidian?", isPresented: $confirmOverwrite) {
+            Button("Keep Editing", role: .cancel) {}
+            Button("Use Obsidian Version") { cancelEditing() }
+            Button("Replace with My Edits", role: .destructive) { saveChanges() }
+        } message: {
+            Text("This list changed in Obsidian while you were editing. Saving your edits will replace the imported version.")
+        }
+        .onChange(of: isEditing) { _, editing in
             withAnimation {
                 editMode = editing ? .active : .inactive
             }
@@ -237,12 +262,14 @@ struct IdeaListDetailView: View {
     }
 
     private func cancelEditing() {
+        hasImportedChanges = false
         editableList = lastSavedList
         ideaIdentifiers = editableList.ideas.map { _ in UUID() }
         isEditing = false
     }
 
     private func saveChanges() {
+        hasImportedChanges = false
         var updatedList = editableList
         updatedList.ideas = updatedList.ideas.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
         updatedList.modifiedDate = Date()

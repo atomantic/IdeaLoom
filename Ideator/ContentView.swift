@@ -13,6 +13,7 @@ struct ContentView: View {
     @State private var selectedTab = 0
     @State private var showingPromptSelection = false
     @State private var showingIdeaInput = false
+    @State private var isEditingDraft = false
     @State private var showingOnboarding = false
     @State private var draftCount = 0
     @State private var packsVersion = 0
@@ -32,12 +33,16 @@ struct ContentView: View {
             }
             .tag(0)
             
-            DraftsView(ideaListViewModel: ideaListViewModel)
-                .tabItem {
-                    Label("Drafts", systemImage: "doc.text.fill")
-                }
-                .badge(draftCount > 0 ? "\(draftCount)" : nil)
-                .tag(1)
+            DraftsView(
+                ideaListViewModel: ideaListViewModel,
+                promptViewModel: promptViewModel,
+                isEditingDraft: $isEditingDraft
+            )
+            .tabItem {
+                Label("Drafts", systemImage: "doc.text.fill")
+            }
+            .badge(draftCount > 0 ? "\(draftCount)" : nil)
+            .tag(1)
             
             HistoryView(promptViewModel: promptViewModel)
                 .tabItem {
@@ -69,36 +74,25 @@ struct ContentView: View {
                 showingOnboarding = true
             }
         }
-          .onChange(of: selectedTab) { _, _ in
-              updateDraftCount()
-          }
-          .onChange(of: showingIdeaInput) { _, _ in
-              updateDraftCount()
-          }
-          .onReceive(NotificationCenter.default.publisher(for: .dailyPromptTriggered)) { _ in
-              if let randomPrompt = promptViewModel.getRandomPrompt() {
-                  ideaListViewModel.startNewList(with: randomPrompt)
-                  showingIdeaInput = true
-                  selectedTab = 0
-              }
-          }
-          .onReceive(NotificationCenter.default.publisher(for: .widgetStartTapped)) { _ in
-              if let randomPrompt = promptViewModel.getRandomPrompt() {
-                  ideaListViewModel.startNewList(with: randomPrompt)
-                  showingIdeaInput = true
-                  selectedTab = 0
-              }
-          }
-          .onReceive(NotificationCenter.default.publisher(for: .promptsReloaded)) { _ in
-              // Reload prompts and force HomeView rebuild to reflect new categories
-              promptViewModel.loadPrompts()
-              packsVersion += 1
-          }
-          .sheet(isPresented: $showingPromptSelection) {
-              PromptSelectionView(
-                  promptViewModel: promptViewModel,
-                  ideaListViewModel: ideaListViewModel,
-                  showingIdeaInput: $showingIdeaInput
+        .onReceive(NotificationCenter.default.publisher(for: .draftsChanged)) { _ in
+            updateDraftCount()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .dailyPromptTriggered)) { _ in
+            startDailyPrompt()
+        }
+        .onOpenURL { url in
+            guard url.scheme == "idealoom", url.host == "start" else { return }
+            startDailyPrompt()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .promptsReloaded)) { _ in
+            promptViewModel.loadPrompts()
+            packsVersion += 1
+        }
+        .sheet(isPresented: $showingPromptSelection) {
+            PromptSelectionView(
+                promptViewModel: promptViewModel,
+                ideaListViewModel: ideaListViewModel,
+                showingIdeaInput: $showingIdeaInput
             )
         }
         .sheet(isPresented: $showingIdeaInput) {
@@ -111,6 +105,16 @@ struct ContentView: View {
         }
     }
     
+    private func startDailyPrompt() {
+        guard !showingIdeaInput, !isEditingDraft, !showingPromptSelection,
+              !showingOnboarding, hasCompletedOnboarding,
+              let prompt = promptViewModel.getDailyPrompt() else { return }
+        ideaListViewModel.startNewList(with: prompt)
+        promptViewModel.markPromptAsUsed(prompt)
+        selectedTab = 0
+        showingIdeaInput = true
+    }
+
     private func updateDraftCount() {
         draftCount = PersistenceManager.shared.loadDrafts().count
     }

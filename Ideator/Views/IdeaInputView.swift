@@ -2,12 +2,14 @@ import SwiftUI
 
 struct IdeaInputView: View {
     @Bindable var viewModel: IdeaListViewModel
-    let promptViewModel: PromptViewModel?
+    let promptViewModel: PromptViewModel
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @FocusState private var isInputFocused: Bool
     @State private var currentInput = ""
     @State private var showingExportSheet = false
+    @State private var inlineEdit: (index: Int, original: String, text: String)?
+    @State private var interruptedEdit: String?
     @State private var showingSkipAlert = false
     @State private var currentHelpTip = "Enter an idea..."
     @State private var helpTimerActive = false
@@ -34,9 +36,10 @@ struct IdeaInputView: View {
     ]
     
     var body: some View {
+        let progress = viewModel.getProgress()
         NavigationStack {
             VStack(spacing: 0) {
-                progressHeader
+                progressHeader(progress)
                 
                 VStack(spacing: 16) {
                     promptCard
@@ -101,24 +104,15 @@ struct IdeaInputView: View {
                         VStack(alignment: .leading, spacing: 8) {
                             ForEach(Array(viewModel.ideas.enumerated().reversed()), id: \.offset) { index, idea in
                                 if !idea.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                                    IdeaRow(
-                                        index: index,
-                                        text: idea,
-                                        onDelete: {
-                                            viewModel.removeIdea(at: index)
-                                        },
-                                        onUpdate: { newText in
-                                            viewModel.updateIdea(at: index, with: newText)
-                                        }
-                                    )
-                                    .transition(.asymmetric(
-                                        insertion: .move(edge: .top).combined(with: .opacity),
-                                        removal: .move(edge: .leading).combined(with: .opacity)
-                                    ))
+                                    ideaRow(at: index, text: idea)
+                                        .transition(.asymmetric(
+                                            insertion: .move(edge: .top).combined(with: .opacity),
+                                            removal: .move(edge: .leading).combined(with: .opacity)
+                                        ))
                                 }
                             }
                             
-                            if viewModel.ideas.filter({ !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }).isEmpty {
+                            if progress == 0 {
                                 Text("Your ideas will appear here...")
                                     .font(.body)
                                     .foregroundColor(.secondary)
@@ -137,6 +131,7 @@ struct IdeaInputView: View {
                 ToolbarItem(placement: .navigationBarLeading) {
                     Menu {
                         Button {
+                            guard finishInlineEdit() else { return }
                             viewModel.saveDraft()
                             dismiss()
                         } label: {
@@ -158,7 +153,7 @@ struct IdeaInputView: View {
                         completeList()
                     }
                     .fontWeight(.bold)
-                    .disabled(viewModel.getProgress() < 1.0)
+                    .disabled(progress < 1.0)
                 }
             }
             .toolbar {
@@ -183,7 +178,29 @@ struct IdeaInputView: View {
                         viewModel.startNewList(with: remixPrompt)
                     }
                 )
+                .interactiveDismissDisabled()
             }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .externalIdeasImported)) { _ in
+            viewModel.refreshAfterImport()
+            // An imported deletion or reorder can replace the row under the text field.
+            if let edit = inlineEdit,
+               !viewModel.ideas.indices.contains(edit.index) || viewModel.ideas[edit.index] != edit.original {
+                inlineEdit = nil
+                let text = edit.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !text.isEmpty, text != edit.original, !viewModel.isDuplicate(text) {
+                    interruptedEdit = text
+                }
+            }
+        }
+        .alert("This idea changed in Obsidian", isPresented: Binding(
+            get: { interruptedEdit != nil },
+            set: { if !$0 { interruptedEdit = nil } }
+        ), presenting: interruptedEdit) { text in
+            Button("Add My Edit as a New Idea") { viewModel.addIdea(text) }
+            Button("Discard My Edit", role: .destructive) {}
+        } message: { text in
+            Text("Your list has been refreshed. Do you want to keep your edit too?\n\n\(text)")
         }
         .onAppear {
             isInputFocused = true
@@ -250,6 +267,43 @@ struct IdeaInputView: View {
         }
     }
     
+    private func ideaRow(at index: Int, text: String) -> some View {
+        IdeaRow(
+            index: index,
+            text: text,
+            onDelete: {
+                guard viewModel.ideas.indices.contains(index), viewModel.ideas[index] == text else { return }
+                viewModel.removeIdea(at: index)
+            },
+            onUpdate: { newText in
+                guard viewModel.ideas.indices.contains(index), viewModel.ideas[index] == text else { return true }
+                return viewModel.updateIdea(at: index, with: newText)
+            },
+            onEditChange: { edit in
+                if let edit {
+                    inlineEdit = (index, text, edit)
+                } else if inlineEdit?.index == index {
+                    inlineEdit = nil
+                }
+            }
+        )
+        .id(text)
+    }
+
+    // The toolbar action can run before the text field loses focus.
+    private func finishInlineEdit() -> Bool {
+        guard let edit = inlineEdit,
+              viewModel.ideas.indices.contains(edit.index), viewModel.ideas[edit.index] == edit.original else { return true }
+        let trimmed = edit.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed != edit.original else { return true }
+        guard viewModel.updateIdea(at: edit.index, with: trimmed) else {
+            triggerDuplicateHint()
+            return false
+        }
+        inlineEdit = nil
+        return true
+    }
+
     private func addIdea() {
         let trimmedInput = currentInput.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedInput.isEmpty else { return }
@@ -272,13 +326,13 @@ struct IdeaInputView: View {
         AccessibilityNotification.Announcement("Already on your list").post()
     }
     
-    private var progressHeader: some View {
+    private func progressHeader(_ progress: Double) -> some View {
         VStack(spacing: 8) {
-            ProgressView(value: viewModel.getProgress())
+            ProgressView(value: progress)
                 .progressViewStyle(LinearProgressViewStyle())
-                .tint(viewModel.getProgress() >= 1.0 ? .green : .blue)
+                .tint(progress >= 1.0 ? .green : .blue)
             
-            Text("\(Int(viewModel.getProgress() * 100))% Complete")
+            Text("\(Int(progress * 100))% Complete")
                 .font(.caption)
                 .foregroundColor(.secondary)
         }
@@ -326,13 +380,13 @@ struct IdeaInputView: View {
     
     
     private func completeList() {
+        guard finishInlineEdit() else { return }
         viewModel.markAsComplete()
-        showingExportSheet = true
+        showingExportSheet = viewModel.isComplete
     }
     
     private func skipPrompt() {
-        if let prompt = viewModel.currentIdeaList?.prompt,
-           let promptViewModel = promptViewModel {
+        if let prompt = viewModel.currentIdeaList?.prompt {
             promptViewModel.markPromptAsUsed(prompt)
         }
         dismiss()
@@ -353,7 +407,8 @@ struct IdeaRow: View {
     let index: Int
     let text: String
     let onDelete: () -> Void
-    var onUpdate: ((String) -> Bool)? = nil
+    let onUpdate: (String) -> Bool
+    let onEditChange: (String?) -> Void
 
     @State private var isEditing = false
     @State private var editText = ""
@@ -384,7 +439,8 @@ struct IdeaRow: View {
                             RoundedRectangle(cornerRadius: Theme.Radius.inset)
                                 .stroke(Color.blue, lineWidth: 2)
                         )
-                        .onChange(of: editText) { _, _ in
+                        .onChange(of: editText) { _, text in
+                            onEditChange(text)
                             showDuplicateHint = false
                         }
                         .onChange(of: isEditFocused) { _, focused in
@@ -440,9 +496,11 @@ struct IdeaRow: View {
     }
 
     private func commitEdit() {
+        guard isEditing else { return }
+        onEditChange(nil)
         let trimmed = editText.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmed.isEmpty && trimmed != text {
-            guard onUpdate?(trimmed) ?? true else {
+            guard onUpdate(trimmed) else {
                 editText = text
                 showDuplicateHint = true
                 duplicateHintGeneration += 1
@@ -464,7 +522,7 @@ struct IdeaRow: View {
 
 struct ExportView: View {
     let ideaList: IdeaList
-    let promptViewModel: PromptViewModel?
+    let promptViewModel: PromptViewModel
     let onComplete: () -> Void
     var onRemix: ((Prompt) -> Void)? = nil
     @State private var exportFormat = "text"
@@ -557,7 +615,7 @@ struct ExportView: View {
             .navigationTitle("Success!")
             .navigationBarTitleDisplayMode(.inline)
         }
-        .onAppear {
+        .onChange(of: ideaList.ideas, initial: true) { _, _ in
             shuffleRemixPair()
         }
         .sheet(isPresented: $showingShareSheet) {
@@ -659,18 +717,19 @@ struct ExportView: View {
             return
         }
         var shuffled = ideas.shuffled()
-        // Avoid picking the same pair again
-        if let current = remixPair, shuffled.count > 2 {
-            while shuffled[0] == current.0 && shuffled[1] == current.1 {
-                shuffled.shuffle()
-            }
+        // Imported or older lists can contain identical entries. Never retry indefinitely.
+        if let current = remixPair, shuffled[0] == current.0, shuffled[1] == current.1,
+           let alternative = shuffled.indices.dropFirst(2).first(where: { shuffled[$0] != current.0 }) {
+            shuffled.swapAt(0, alternative)
         }
         remixPair = (shuffled[0], shuffled[1])
     }
 
     private func handlePromptUsage() {
-        if markPromptAsUsed, let promptViewModel = promptViewModel {
+        if markPromptAsUsed {
             promptViewModel.markPromptAsUsed(ideaList.prompt)
+        } else {
+            promptViewModel.unmarkPromptAsUsed(ideaList.prompt)
         }
     }
 }

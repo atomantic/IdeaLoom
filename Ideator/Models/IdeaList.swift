@@ -25,7 +25,12 @@ struct IdeaList: Identifiable, Codable {
     }
     
     var progress: Double {
-        Double(ideas.filter { !$0.isEmpty }.count) / Double(prompt.suggestedCount)
+        Self.progress(for: ideas, target: prompt.suggestedCount)
+    }
+
+    static func progress(for ideas: [String], target: Int) -> Double {
+        let filled = ideas.count { $0.contains { !$0.isWhitespace } }
+        return min(1, Double(filled) / Double(max(1, target)))
     }
     
     var formattedForExport: String {
