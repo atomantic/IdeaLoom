@@ -16,6 +16,7 @@ struct IdeatorApp: App {
     var body: some Scene {
         WindowGroup {
             ContentView()
+                .defaultAppStorage(UserDefaults.app)
                 // Becoming active is when vault edits made elsewhere show up, and
                 // it keeps the scan off every storage read.
                 .onChange(of: scenePhase, initial: true) { _, phase in
@@ -36,6 +37,7 @@ struct IdeatorApp: App {
     }
 
     private func syncWidgetData() {
+        guard AppEnvironment.uiTestID == nil else { return }
         let streakManager = StreakManager.shared
         streakManager.validateStreak()
         let snapshot = WidgetDataStore(
