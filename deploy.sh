@@ -49,7 +49,7 @@ TEST_BUNDLE="IdeatorTests"
 APP_NAME="Ideator"
 
 AVAILABLE_SCHEMES=$(xcodebuild -project "$PROJECT" -list 2>/dev/null || true)
-has_scheme() { echo "$AVAILABLE_SCHEMES" | grep -qxE "[[:space:]]*$1"; }
+has_scheme() { grep -qxE "[[:space:]]*$1" <<< "$AVAILABLE_SCHEMES"; }
 
 HAS_IOS=false;   has_scheme "$SCHEME_IOS"   && HAS_IOS=true
 HAS_MACOS=false; has_scheme "$SCHEME_MACOS" && HAS_MACOS=true
@@ -201,9 +201,10 @@ if $BUILD_IOS; then
         -configuration Release \
         -destination 'generic/platform=iOS' \
         -archivePath "$ARCHIVE_IOS" \
-        CODE_SIGNING_ALLOWED=NO \
-        CODE_SIGN_IDENTITY="" \
-        CODE_SIGNING_REQUIRED=NO \
+        -allowProvisioningUpdates \
+        -authenticationKeyPath "$KEY_PATH" \
+        -authenticationKeyID "$APPSTORE_API_KEY_ID" \
+        -authenticationKeyIssuerID "$APPSTORE_ISSUER_ID" \
         -quiet
     echo "✅ iOS archive complete"
 
@@ -225,6 +226,7 @@ if $BUILD_IOS; then
         exit 1
     fi
 
+    python3 Tools/verify-ios-export.py "$IPA_PATH"
     inter_upload_delay
     echo "🚀 Uploading iOS to TestFlight..."
     IOS_UPLOAD_LOG="$BUILD_DIR/ios_upload.log"

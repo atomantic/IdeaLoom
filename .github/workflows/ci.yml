@@ -45,7 +45,7 @@ jobs:
 
           version_changed_between() {
             git diff "$1" "$2" -- Ideator.xcodeproj/project.pbxproj \
-              | grep -qE '^\+[[:space:]]*(MARKETING_VERSION|CURRENT_PROJECT_VERSION) = '
+              | grep -E '^\+[[:space:]]*(MARKETING_VERSION|CURRENT_PROJECT_VERSION) = ' >/dev/null
           }
 
           RESULT=false
@@ -148,13 +148,13 @@ jobs:
           EOF
           chmod 600 "$GITHUB_WORKSPACE/AuthKey.p8"
 
-      - name: Archive iOS App (unsigned)
+      - name: Archive iOS app and widget with entitlements
         run: |
           # Use deployment target from vars if set, otherwise use project default
           if [ -n "$IPHONEOS_DEPLOYMENT_TARGET" ]; then
-            DEPLOYMENT_TARGET="IPHONEOS_DEPLOYMENT_TARGET=$IPHONEOS_DEPLOYMENT_TARGET"
+            DEPLOYMENT_TARGET=("IPHONEOS_DEPLOYMENT_TARGET=$IPHONEOS_DEPLOYMENT_TARGET")
           else
-            DEPLOYMENT_TARGET=""
+            DEPLOYMENT_TARGET=()
           fi
           
           xcodebuild \
@@ -163,10 +163,11 @@ jobs:
             -configuration Release \
             -destination 'generic/platform=iOS' \
             -archivePath build/Ideator.xcarchive \
-            $DEPLOYMENT_TARGET \
-            CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGN_IDENTITY="" \
-            CODE_SIGNING_REQUIRED=NO \
+            "${DEPLOYMENT_TARGET[@]}" \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath "$GITHUB_WORKSPACE/AuthKey.p8" \
+            -authenticationKeyID "$APPSTORE_API_KEY_ID" \
+            -authenticationKeyIssuerID "$APPSTORE_ISSUER_ID" \
             archive
 
       - name: Create exportOptions.plist
@@ -179,6 +180,7 @@ jobs:
           <dict>
             <key>method</key><string>app-store-connect</string>
             <key>teamID</key><string>$TEAM_ID</string>
+            <key>manageAppVersionAndBuildNumber</key><false/>
             <key>signingStyle</key><string>automatic</string>
           </dict>
           </plist>
@@ -194,6 +196,9 @@ jobs:
             -authenticationKeyPath "$GITHUB_WORKSPACE/AuthKey.p8" \
             -authenticationKeyID "${{ secrets.APPSTORE_API_KEY_ID }}" \
             -authenticationKeyIssuerID "${{ secrets.APPSTORE_ISSUER_ID }}"
+
+      - name: Verify signed app and widget before upload
+        run: python3 Tools/verify-ios-export.py build/export/Ideator.ipa
 
       - name: Upload to TestFlight
         uses: apple-actions/upload-testflight-build@v3
