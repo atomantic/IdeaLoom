@@ -124,9 +124,17 @@ final class IdeatorUITests: XCTestCase {
         tapWhenHittable(tab("Settings", in: app))
         XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 30))
         let match = NSPredicate(format: "identifier == %@ OR label == %@", "settings.obsidian", "Obsidian Sync")
-        tapWhenHittable(app.buttons.matching(match).firstMatch)
-        let toggle = app.switches["sync.toggle"]
-        XCTAssertTrue(toggle.waitForExistence(timeout: 15))
+        let row = app.buttons.matching(match).firstMatch
+        tapWhenHittable(row)
+        let destination = app.navigationBars["Obsidian Sync"]
+        // A tap during the initial Settings transition can leave the root visible.
+        if !destination.waitForExistence(timeout: 10), app.navigationBars["Settings"].exists, row.isHittable {
+            row.tap()
+        }
+        XCTAssertTrue(destination.waitForExistence(timeout: 30), "Obsidian Sync did not open")
+        let switchMatch = NSPredicate(format: "identifier == %@ OR label == %@", "sync.toggle", "Sync to Obsidian Vault")
+        let toggle = app.switches.matching(switchMatch).firstMatch
+        XCTAssertTrue(toggle.waitForExistence(timeout: 30), "No sync switch on the Obsidian Sync screen")
         // SwiftUI exposes the whole form row as a switch on some iOS versions.
         // Target the actual UISwitch when it is a separate accessibility child.
         let control = toggle.switches.firstMatch

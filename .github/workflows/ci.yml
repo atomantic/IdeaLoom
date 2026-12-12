@@ -118,6 +118,7 @@ jobs:
             -project Ideator.xcodeproj \
             -scheme Ideator \
             -destination "$DESTINATION" \
+            -parallel-testing-enabled NO \
             -destination-timeout 60 \
             -configuration Debug \
             -derivedDataPath build \
