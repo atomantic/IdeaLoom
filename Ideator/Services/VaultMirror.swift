@@ -1,6 +1,5 @@
 import Foundation
 import CryptoKit
-import os.log
 
 /// One instance per batch, confined to the sync queue.
 struct VaultMirror {
@@ -18,6 +17,7 @@ struct VaultMirror {
         let ideas: Data
         let header: Data
         let modified: Date?
+        var syncedAt: Date? = Date()
     }
 
     enum Outcome {
@@ -26,7 +26,10 @@ struct VaultMirror {
         case unchanged
     }
 
-    enum Failure: Error { case conflict, inaccessible }
+    enum Failure: Error {
+        case conflict(ObsidianReview.Issue)
+        case inaccessible
+    }
 
     let folder: URL
     let legacyWrites: [String: Double]
@@ -58,20 +61,14 @@ struct VaultMirror {
 
     /// Coordinate the comparison and replacement together so a file provider
     /// cannot install an unseen version in between them.
-    func reconcile(_ list: IdeaList, revision: Revision?, exporting: Bool) throws -> Outcome {
-        let url = destination(list, revision: revision)
-        if !exporting {
-            guard FileManager.default.fileExists(atPath: url.path) else { return .unchanged }
-            if let date = revision?.modified, modificationDate(url) == date { return .unchanged }
-        }
-
+    private func coordinated<T>(_ url: URL, writing: Bool, _ action: @escaping (URL) throws -> T) throws -> T {
         var error: NSError?
-        var result: Result<Outcome, Error>?
+        var result: Result<T, Error>?
         let access: (URL) -> Void = { file in
-            result = Result { try reconcileFile(file, list: list, revision: revision, exporting: exporting) }
+            result = Result { try action(file) }
         }
         let coordinator = NSFileCoordinator()
-        if exporting {
+        if writing {
             coordinator.coordinate(writingItemAt: url, options: .forReplacing, error: &error, byAccessor: access)
         } else {
             coordinator.coordinate(readingItemAt: url, options: [], error: &error, byAccessor: access)
@@ -81,40 +78,92 @@ struct VaultMirror {
         return try result.get()
     }
 
+    func reconcile(_ list: IdeaList, revision: Revision?, exporting: Bool,
+                   review: ObsidianReview.Pending? = nil) throws -> Outcome {
+        if review?.requiresConfirmation == true {
+            let latest = try preview(list, revision: revision)
+            guard latest.ideas == list.ideas else { throw Failure.conflict(.divergent) }
+            return .saved(latest.revision)
+        }
+        let underReview = review != nil && revision != nil
+        let url = destination(list, revision: revision)
+        if !exporting && !underReview {
+            guard FileManager.default.fileExists(atPath: url.path) else { return .unchanged }
+            if let date = revision?.modified, modificationDate(url) == date { return .unchanged }
+        }
+        return try coordinated(url, writing: exporting || underReview) { file in
+            if underReview && !FileManager.default.fileExists(atPath: file.path) {
+                throw Failure.inaccessible
+            }
+            return try reconcileFile(file, list: list, revision: revision, exporting: exporting || underReview)
+        }
+    }
+
+    /// Unknown markup cannot be safely regenerated from the app's numbered
+    /// ideas. Do not offer to overwrite it or adopt it as the next baseline.
+    private func inspect(_ content: String, at file: URL, list: IdeaList, revision: Revision?) throws -> ImportedIdeaList {
+        guard let note = parseMarkdown(content) else { throw Failure.conflict(.malformed) }
+        guard note.id == list.id else { throw Failure.conflict(.metadata) }
+        let header = headerDigest(content)
+        if let revision {
+            guard header == revision.header else { throw Failure.conflict(.metadata) }
+        } else if legacyWrites[file.lastPathComponent] == nil {
+            guard header == headerDigest(formatMarkdown(list)) else { throw Failure.conflict(.metadata) }
+        }
+        return note
+    }
+
+    func preview(_ list: IdeaList, revision: Revision?) throws -> ObsidianReview.Preview {
+        let url = destination(list, revision: revision)
+        return try coordinated(url, writing: false) { file in
+            let content = try String(contentsOf: file, encoding: .utf8)
+            let note = try inspect(content, at: file, list: list, revision: revision)
+            let remote = Revision(name: file.lastPathComponent, digest: digest(content),
+                                  ideas: try ideasDigest(note.ideas), header: headerDigest(content),
+                                  modified: modificationDate(file))
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = .sortedKeys
+            let versions = Data(SHA256.hash(data: try encoder.encode(list) + remote.digest))
+            return ObsidianReview.Preview(ideas: note.ideas, revision: remote, versions: versions)
+        }
+    }
+
+    /// The app validates and, if needed, updates the local list inside the
+    /// coordinated file access. The queue never waits on a user decision.
+    func resolve(_ review: ObsidianReview, keepingLocal: Bool, commit: @escaping () -> Bool) throws -> Revision {
+        guard let preview = review.preview else { throw Failure.inaccessible }
+        let url = folder.appendingPathComponent(preview.revision.name)
+        return try coordinated(url, writing: keepingLocal) { file in
+            let content = try String(contentsOf: file, encoding: .utf8)
+            guard digest(content) == preview.revision.digest, commit() else {
+                throw Failure.conflict(.divergent)
+            }
+            if keepingLocal { return try write(review.local, to: file, previous: preview.revision) }
+            var revision = preview.revision
+            revision.syncedAt = Date()
+            return revision
+        }
+    }
+
     private func reconcileFile(_ file: URL, list: IdeaList, revision: Revision?, exporting: Bool) throws -> Outcome {
         let name = file.lastPathComponent
-        let local = try ideasDigest(list.ideas)
         if FileManager.default.fileExists(atPath: file.path) {
             let content = try String(contentsOf: file, encoding: .utf8)
             let hash = digest(content)
             if hash != revision?.digest {
-                guard let note = parseMarkdown(content), note.id == list.id else {
-                    Logger().warning("Vault conflict: invalid Markdown or unexpected list ID")
-                    throw Failure.conflict
-                }
+                let note = try inspect(content, at: file, list: list, revision: revision)
                 let stamp = legacyWrites[name]
                 let date = modificationDate(file)
                 let legacyUnchanged = revision == nil && stamp != nil && date?.timeIntervalSince1970 == stamp
                 if !legacyUnchanged {
-                    // User-authored frontmatter and headings are outside the numbered
-                    // list contract. Never acknowledge them as safe to overwrite.
                     let header = headerDigest(content)
-                    if let revision {
-                        guard header == revision.header else {
-                            Logger().warning("Vault conflict: frontmatter or heading changed")
-                            throw Failure.conflict
-                        }
-                    } else if stamp == nil {
-                        guard header == headerDigest(formatMarkdown(list)) else { throw Failure.conflict }
-                    }
                     let current = Revision(name: name, digest: hash, ideas: try ideasDigest(note.ideas), header: header, modified: date)
                     if note.ideas == list.ideas { return .saved(current) }
                     // Only accept an external edit if local content still matches
                     // the last shared revision. Never guess a winner from clock order.
                     let legacyClean = revision == nil && stamp.map { list.modifiedDate.timeIntervalSince1970 <= $0 } == true
-                    guard local == revision?.ideas || legacyClean else {
-                        Logger().warning("Vault conflict: local and remote ideas diverged")
-                        throw Failure.conflict
+                    guard try ideasDigest(list.ideas) == revision?.ideas || legacyClean else {
+                        throw Failure.conflict(.divergent)
                     }
                     return .imported(note.ideas, current)
                 }
@@ -122,12 +171,17 @@ struct VaultMirror {
         }
 
         guard exporting else { return .unchanged }
+        return .saved(try write(list, to: file, previous: revision))
+    }
+
+    private func write(_ list: IdeaList, to file: URL, previous: Revision?) throws -> Revision {
         let markdown = formatMarkdown(list)
         let hash = digest(markdown)
-        if hash != revision?.digest || !FileManager.default.fileExists(atPath: file.path) {
+        if hash != previous?.digest || !FileManager.default.fileExists(atPath: file.path) {
             try markdown.write(to: file, atomically: true, encoding: .utf8)
         }
-        return .saved(Revision(name: name, digest: hash, ideas: local, header: headerDigest(markdown), modified: modificationDate(file)))
+        return Revision(name: file.lastPathComponent, digest: hash, ideas: try ideasDigest(list.ideas),
+                        header: headerDigest(markdown), modified: modificationDate(file))
     }
 
     /// Only delete a tracked, unchanged mirror, never an entire user folder.
@@ -138,7 +192,7 @@ struct VaultMirror {
         NSFileCoordinator().coordinate(writingItemAt: url, options: .forDeleting, error: &error) { file in
             result = Result {
                 let text = try String(contentsOf: file, encoding: .utf8)
-                guard digest(text) == revision.digest else { throw Failure.conflict }
+                guard digest(text) == revision.digest else { throw Failure.conflict(.divergent) }
                 try FileManager.default.removeItem(at: file)
             }
         }

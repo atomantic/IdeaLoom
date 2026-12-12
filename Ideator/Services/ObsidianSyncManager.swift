@@ -6,7 +6,7 @@ private let logger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "net.shad
 /// Serializes vault access, including security-scoped bookmarks and file coordination.
 /// Callers never wait on the sync queue.
 final class ObsidianSyncManager {
-    static let shared = ObsidianSyncManager()
+    static let shared = ObsidianSyncManager(defaults: .app, localFolder: AppEnvironment.testVault)
 
     struct SyncResult {
         var synced = 0
@@ -16,7 +16,7 @@ final class ObsidianSyncManager {
             if failed > 0 || conflicts > 0 {
                 var text = "Synced \(synced) lists."
                 if conflicts > 0 {
-                    text += " \(conflicts) conflicting or unreadable notes were left untouched. Compare the numbered ideas in the vault with your local lists before retrying."
+                    text += " \(conflicts) conflicting or unreadable notes were left untouched. Open Review Sync Issues to compare versions."
                 }
                 if failed > 0 { text += " \(failed) failed. Check folder access and available storage, then retry." }
                 return text
@@ -42,6 +42,7 @@ final class ObsidianSyncManager {
     init(defaults: UserDefaults = .standard, localFolder: URL? = nil) {
         self.defaults = defaults
         self.localFolder = localFolder
+        reviews = defaults.data(forKey: Self.reviewsKey).flatMap { try? JSONDecoder().decode(Reviews.self, from: $0) } ?? [:]
         pending = Set((defaults.stringArray(forKey: retryKey) ?? []).compactMap(UUID.init(uuidString:)))
     }
 
@@ -65,6 +66,9 @@ final class ObsidianSyncManager {
                 // The previous vault's baseline must never authorize changes here.
                 defaults.removeObject(forKey: revisionKey)
                 defaults.removeObject(forKey: legacyKey)
+                defaults.removeObject(forKey: "obsidian_sync_warning")
+                reviews.removeAll()
+                saveReviews()
                 pending.removeAll()
                 persistPending()
             }
@@ -123,6 +127,9 @@ final class ObsidianSyncManager {
     func cancelPendingWrites() {
         queue.async { [self] in
             pending.removeAll()
+            reviews.removeAll()
+            saveReviews()
+            defaults.removeObject(forKey: "obsidian_sync_warning")
             persistPending()
         }
     }
@@ -130,6 +137,10 @@ final class ObsidianSyncManager {
     func deleteFile(for list: IdeaList) {
         queue.async { [self] in
             pending.remove(list.id)
+            if reviews.removeValue(forKey: list.id) != nil {
+                saveReviews()
+                if reviews.isEmpty { defaults.removeObject(forKey: "obsidian_sync_warning") }
+            }
             persistPending()
             if isEnabled { _ = removeMirrors(only: list.id) }
         }
@@ -172,6 +183,132 @@ final class ObsidianSyncManager {
         return failures
     }
 
+    // MARK: - Conflict review
+
+    static let reviewsKey = "obsidian_reviews"
+    private typealias Reviews = [UUID: ObsidianReview.Pending]
+    private var reviews: Reviews
+
+    private func flag(_ id: UUID, _ issue: ObsidianReview.Issue) {
+        if reviews[id] == nil { reviews[id] = .init(issue: issue) }
+        reviews[id]?.issue = issue
+        if issue == .divergent { reviews[id]?.requiresConfirmation = true }
+    }
+
+    private func saveReviews() {
+        if reviews.isEmpty {
+            defaults.removeObject(forKey: Self.reviewsKey)
+        } else if let data = try? JSONEncoder().encode(reviews) {
+            defaults.set(data, forKey: Self.reviewsKey)
+        }
+    }
+
+    private func onQueue<Value>(_ work: @escaping () -> Value) async -> Value {
+        await withCheckedContinuation { continuation in
+            queue.async { continuation.resume(returning: work()) }
+        }
+    }
+
+    func reviewSummaries() async -> [ObsidianReview.Summary] {
+        await onQueue { [self] in
+            guard isEnabled, !reviews.isEmpty else { return [] }
+            let revisions = try? loadRevisions()
+            let storage = PersistenceManager(defaults: defaults, sync: self)
+            return storage.loadLists(ids: Set(reviews.keys)).compactMap { list -> ObsidianReview.Summary? in
+                guard let record = reviews[list.id] else { return nil }
+                let revision = revisions?[list.id]
+                return .init(id: list.id, title: list.prompt.formattedTitle, issue: record.issue,
+                             lastSynced: revision?.syncedAt ?? revision?.modified)
+            }.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+        }
+    }
+
+    func review(id: UUID) async -> ObsidianReview? {
+        await onQueue { [self] in
+            let storage = PersistenceManager(defaults: defaults, sync: self)
+            guard isEnabled, let record = reviews[id], let local = storage.loadList(id: id) else { return nil }
+            var preview: ObsidianReview.Preview?
+            var issue: ObsidianReview.Issue = .divergent
+            do {
+                let revision = try loadRevisions()[id]
+                try withVault { vault in
+                    preview = try vault.preview(local, revision: revision)
+                }
+            } catch VaultMirror.Failure.conflict(let reason) {
+                issue = reason
+            } catch {
+                issue = .unavailable
+            }
+            // A restored file can already match the local list. Leave matching
+            // versions for an ordinary sync instead of offering replacement.
+            if preview?.ideas == local.ideas { issue = .matching }
+            if record.issue != issue {
+                flag(id, issue)
+                saveReviews()
+            }
+            return ObsidianReview(token: record.token, local: local, issue: issue, preview: preview,
+                                  choice: record.versions == preview?.versions ? record.choice : nil)
+        }
+    }
+
+    /// Persist a selection without granting permission to apply it on relaunch.
+    func select(_ choice: ObsidianReview.Choice, for review: ObsidianReview) {
+        queue.async { [self] in
+            let id = review.local.id
+            guard isEnabled, reviews[id]?.token == review.token, let preview = review.preview else { return }
+            reviews[id]?.choice = choice
+            reviews[id]?.versions = preview.versions
+            saveReviews()
+        }
+    }
+
+    func resolve(_ review: ObsidianReview, keeping choice: ObsidianReview.Choice) async -> ObsidianReview.Resolution {
+        await onQueue { [self] in
+            let id = review.local.id
+            guard isEnabled, reviews[id]?.token == review.token, let preview = review.preview,
+                  preview.ideas != review.local.ideas else { return .changed }
+            let storage = PersistenceManager(defaults: defaults, sync: self)
+            do {
+                var revisions = try loadRevisions()
+                try withVault { vault in
+                    revisions[id] = try vault.resolve(review, keepingLocal: choice == .local) { [self] in
+                        DispatchQueue.main.sync {
+                            guard isEnabled, let current = storage.loadList(id: id),
+                                  current.ideas == review.local.ideas, current.modifiedDate == review.local.modifiedDate,
+                                  current.prompt == review.local.prompt, current.isComplete == review.local.isComplete,
+                                  current.createdDate == review.local.createdDate, current.completedAt == review.local.completedAt
+                            else { return false }
+                            guard choice != .local else { return true }
+                            let copy = choice == .both ? IdeaList(prompt: current.prompt, ideas: current.ideas) : nil
+                            return storage.applyImportedIdeas([id: preview.ideas], expecting: [id: current],
+                                                              savingCopy: copy).contains(id)
+                        }
+                    }
+                }
+                try saveRevisions(revisions)
+                pending.remove(id)
+                reviews.removeValue(forKey: id)
+                persistPending()
+                saveReviews()
+                if reviews.isEmpty { defaults.removeObject(forKey: "obsidian_sync_warning") }
+                return .resolved
+            } catch VaultMirror.Failure.conflict {
+                return .changed
+            } catch {
+                flag(id, .unavailable)
+                saveReviews()
+                return .unavailable
+            }
+        }
+    }
+
+    func retryReview(id: UUID) async {
+        await onQueue { [self] in
+            guard reviews[id] != nil else { return }
+            _ = run(.all, only: id)
+        }
+    }
+
     func syncAll(completion: @escaping (SyncResult) -> Void) {
         queue.async { [self] in
             let result = run(.all)
@@ -187,16 +324,12 @@ final class ObsidianSyncManager {
     private enum Mode { case pending, foreground, all }
 
     @discardableResult
-    private func run(_ mode: Mode) -> SyncResult {
+    private func run(_ mode: Mode, only id: UUID? = nil) -> SyncResult {
         guard isEnabled else { return SyncResult(failed: 1) }
         let storage = PersistenceManager(defaults: defaults, sync: self)
-        var lists = storage.loadDrafts()
-        // Older builds marked drafts complete as soon as they reached their target.
-        for index in lists.indices { lists[index].isComplete = false }
-        if mode != .pending || !pending.isSubset(of: lists.map(\.id)) {
-            lists += storage.loadCompleted()
-        }
-        if mode == .pending { lists.removeAll { !pending.contains($0.id) } }
+        let ids: Set<UUID>? = if let id { [id] } else { mode == .pending ? pending : nil }
+        let lists = storage.loadLists(ids: ids)
+        let previousReviews = reviews
         var result = SyncResult()
         var imports: [UUID: [String]] = [:]
         var expected: [UUID: IdeaList] = [:]
@@ -212,23 +345,27 @@ final class ObsidianSyncManager {
                     guard isEnabled else { throw VaultMirror.Failure.inaccessible }
                     let exporting = mode == .all || pending.contains(list.id)
                     do {
-                        switch try vault.reconcile(list, revision: revisions[list.id], exporting: exporting) {
+                        switch try vault.reconcile(list, revision: revisions[list.id], exporting: exporting,
+                                                   review: reviews[list.id]) {
                         case .unchanged: continue
                         case .saved(let revision):
                             revisions[list.id] = revision
                             changed = true
                             result.synced += 1
                             pending.remove(list.id)
+                            reviews.removeValue(forKey: list.id)
                         case .imported(let ideas, let revision):
                             expected[list.id] = list
                             imports[list.id] = ideas
                             incoming[list.id] = revision
                         }
-                    } catch VaultMirror.Failure.conflict {
+                    } catch VaultMirror.Failure.conflict(let issue) {
+                        logger.warning("Vault review needed for \(issue.rawValue, privacy: .public)")
+                        flag(list.id, issue)
                         result.conflicts += 1
                     } catch {
                         result.failed += 1
-                        logger.error("Vault operation failed: \(error.localizedDescription)")
+                        flag(list.id, .unavailable)
                     }
                 }
                 if !imports.isEmpty {
@@ -240,7 +377,11 @@ final class ObsidianSyncManager {
                     for id in accepted {
                         revisions[id] = incoming[id]
                         pending.remove(id)
+                        reviews.removeValue(forKey: id)
                         changed = true
+                    }
+                    for id in imports.keys where !accepted.contains(id) {
+                        if storage.loadList(id: id) != nil { flag(id, .divergent) }
                     }
                     result.synced += accepted.count
                     result.conflicts += imports.count - accepted.count
@@ -249,12 +390,14 @@ final class ObsidianSyncManager {
             }
         } catch {
             result.failed += max(1, lists.count - result.synced - result.conflicts - result.failed)
-            logger.error("Vault unavailable: \(error.localizedDescription)")
+            for id in reviews.keys { flag(id, .unavailable) }
+            logger.error("Vault unavailable")
         }
         persistPending()
+        if previousReviews != reviews { saveReviews() }
         if result.failed > 0 || result.conflicts > 0 {
             defaults.set(result.message, forKey: "obsidian_sync_warning")
-        } else if mode == .all {
+        } else if reviews.isEmpty && (mode == .all || !previousReviews.isEmpty) {
             defaults.removeObject(forKey: "obsidian_sync_warning")
         }
         return result

@@ -131,6 +131,11 @@ final class ObsidianSyncManagerTests: XCTestCase {
             let result = await syncNow()
             XCTAssertEqual(result.conflicts, 1)
         }
+        let summaries = await sync.reviewSummaries()
+        XCTAssertEqual(summaries.first?.issue, .metadata)
+        let id = try XCTUnwrap(summaries.first?.id)
+        let review = await sync.review(id: id)
+        XCTAssertNil(review?.preview)
         XCTAssertTrue(try String(contentsOf: file, encoding: .utf8).contains("owner: personal"))
     }
 
@@ -164,5 +169,141 @@ final class ObsidianSyncManagerTests: XCTestCase {
         let applied = storage.applyImportedIdeas([original.id: ["Old"]], expecting: [original.id: original])
         XCTAssertTrue(applied.isEmpty)
         XCTAssertEqual(storage.loadDrafts().first?.ideas, ["New"])
+    }
+
+    private func offlineConflict(completed: Bool = false) async throws -> (ObsidianReview, URL) {
+        var list = IdeaList(prompt: prompt, ideas: ["Original"], isComplete: completed)
+        if completed { storage.saveCompleted(list) } else { storage.saveDraft(list) }
+        _ = await syncNow()
+        let file = try XCTUnwrap(files().first)
+        let stamp = try XCTUnwrap(file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate)
+        sync.isEnabled = false
+        list.ideas = ["Device"]
+        list.modifiedDate = Date()
+        if completed { storage.saveCompleted(list) } else { storage.saveDraft(list) }
+        try replace("1. Original", with: "1. Vault", in: file)
+        try FileManager.default.setAttributes([.modificationDate: stamp.addingTimeInterval(1)], ofItemAtPath: file.path)
+        sync.isEnabled = true
+        sync.importExternalChangesIfNeeded()
+        let summaries = await sync.reviewSummaries()
+        XCTAssertEqual(summaries.map(\.id), [list.id])
+        XCTAssertEqual(summaries.first?.title, prompt.formattedTitle)
+        XCTAssertNotNil(summaries.first?.lastSynced)
+        XCTAssertEqual(summaries.first?.issue, .divergent)
+        let opened = await sync.review(id: list.id)
+        let review = try XCTUnwrap(opened)
+        XCTAssertEqual(review.local.ideas, ["Device"])
+        XCTAssertEqual(review.preview?.ideas, ["Vault"])
+        return (review, file)
+    }
+
+    func testOfflineConflictAndChoiceSurviveRelaunchWithoutAutomaticReplacement() async throws {
+        let (review, file) = try await offlineConflict()
+        let id = review.local.id
+        sync.select(.vault, for: review)
+        _ = await sync.reviewSummaries()
+        let next = ObsidianSyncManager(defaults: defaults, localFolder: root)
+        next.importExternalChangesIfNeeded()
+        let reopened = await next.review(id: id)
+        let restored = try XCTUnwrap(reopened)
+        XCTAssertEqual(restored.choice, .vault)
+        XCTAssertEqual(storage.loadList(id: id)?.ideas, ["Device"])
+        let original = try Data(contentsOf: file)
+        let result = await next.resolve(restored, keeping: .vault)
+        XCTAssertEqual(result, .resolved)
+        XCTAssertEqual(storage.loadList(id: id)?.ideas, ["Vault"])
+        XCTAssertEqual(try Data(contentsOf: file), original)
+        XCTAssertNil(defaults.data(forKey: ObsidianSyncManager.reviewsKey))
+        XCTAssertNil(defaults.string(forKey: "obsidian_sync_warning"))
+    }
+
+    func testNewVaultEditDuringReviewInvalidatesChoiceAndRequiresFreshPreview() async throws {
+        let (review, file) = try await offlineConflict()
+        sync.select(.local, for: review)
+        try replace("1. Vault", with: "1. Newer vault", in: file)
+        let stale = await sync.resolve(review, keeping: .local)
+        XCTAssertEqual(stale, .changed)
+        XCTAssertTrue(try String(contentsOf: file, encoding: .utf8).contains("1. Newer vault"))
+        let opened = await sync.review(id: review.local.id)
+        let current = try XCTUnwrap(opened)
+        XCTAssertNil(current.choice)
+        XCTAssertEqual(current.preview?.ideas, ["Newer vault"])
+        let applied = await sync.resolve(current, keeping: .local)
+        XCTAssertEqual(applied, .resolved)
+        XCTAssertTrue(try String(contentsOf: file, encoding: .utf8).contains("1. Device"))
+        let retry = await syncNow()
+        XCTAssertEqual(retry.conflicts, 0)
+    }
+
+    func testNewDeviceEditDuringReviewPreventsStaleImportAndDuplicate() async throws {
+        let (review, file) = try await offlineConflict()
+        var current = review.local
+        current.ideas = ["Newer device"]
+        storage.saveDraft(current)
+        for choice in ObsidianReview.Choice.allCases {
+            let stale = await sync.resolve(review, keeping: choice)
+            XCTAssertEqual(stale, .changed)
+        }
+        XCTAssertEqual(storage.loadDrafts().map(\.ideas), [["Newer device"]])
+        XCTAssertTrue(try String(contentsOf: file, encoding: .utf8).contains("1. Vault"))
+    }
+
+    func testSaveBothRetainsCompletionAndCreatesOneDistinctDraft() async throws {
+        let (review, _) = try await offlineConflict(completed: true)
+        let result = await sync.resolve(review, keeping: .both)
+        XCTAssertEqual(result, .resolved)
+        let replay = await sync.resolve(review, keeping: .both)
+        XCTAssertEqual(replay, .changed)
+        let original = try XCTUnwrap(storage.loadList(id: review.local.id))
+        XCTAssertTrue(original.isComplete)
+        XCTAssertEqual(original.completedAt, review.local.completedAt)
+        XCTAssertEqual(original.createdDate, review.local.createdDate)
+        XCTAssertEqual(original.prompt, review.local.prompt)
+        XCTAssertEqual(original.ideas, ["Vault"])
+        let drafts = storage.loadDrafts()
+        XCTAssertEqual(drafts.count, 1)
+        XCTAssertEqual(drafts.first?.ideas, ["Device"])
+        XCTAssertNotEqual(drafts.first?.id, original.id)
+        let resultAfterRetry = await syncNow()
+        XCTAssertEqual(resultAfterRetry.synced, 2)
+        XCTAssertEqual(try files().count, 2)
+    }
+
+    func testUnavailableAndMalformedConflictCannotBeOverwrittenDuringForegroundRetry() async throws {
+        let (review, file) = try await offlineConflict()
+        let original = try Data(contentsOf: file)
+        try FileManager.default.removeItem(at: file)
+        sync.importExternalChangesIfNeeded()
+        let missing = await sync.review(id: review.local.id)
+        XCTAssertEqual(missing?.issue, .unavailable)
+        XCTAssertNil(missing?.preview)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+        let unavailable = await sync.resolve(review, keeping: .local)
+        XCTAssertEqual(unavailable, .unavailable)
+        try original.write(to: file)
+        try replace("1. Vault", with: "- Unsupported", in: file)
+        sync.importExternalChangesIfNeeded()
+        let malformed = await sync.review(id: review.local.id)
+        XCTAssertEqual(malformed?.issue, .malformed)
+        XCTAssertNil(malformed?.preview)
+        XCTAssertEqual(storage.loadDrafts().first?.ideas, ["Device"])
+        try original.write(to: file)
+        sync.importExternalChangesIfNeeded()
+        let restored = await sync.review(id: review.local.id)
+        XCTAssertEqual(restored?.issue, .divergent)
+        XCTAssertEqual(restored?.preview?.ideas, ["Vault"])
+    }
+
+    func testRetryAfterRemoteRevertStillRequiresConfirmationUntilIdeasMatch() async throws {
+        let (review, file) = try await offlineConflict()
+        try replace("1. Vault", with: "1. Original", in: file)
+        await sync.retryReview(id: review.local.id)
+        let restored = await sync.review(id: review.local.id)
+        XCTAssertEqual(restored?.preview?.ideas, ["Original"])
+        XCTAssertEqual(storage.loadDrafts().first?.ideas, ["Device"])
+        try replace("1. Original", with: "1. Device", in: file)
+        await sync.retryReview(id: review.local.id)
+        let summaries = await sync.reviewSummaries()
+        XCTAssertTrue(summaries.isEmpty)
     }
 }
