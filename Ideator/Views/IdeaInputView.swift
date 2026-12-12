@@ -49,6 +49,7 @@ struct IdeaInputView: View {
                     VStack(alignment: .leading, spacing: 4) {
                         HStack(spacing: 12) {
                             TextField(currentHelpTip, text: $currentInput)
+                                .accessibilityIdentifier("editor.input")
                                 .font(.body)
                                 .focused($isInputFocused)
                                 .onSubmit {
@@ -86,6 +87,7 @@ struct IdeaInputView: View {
                                     .foregroundColor(.blue)
                             }
                             .accessibilityLabel("Add idea")
+                            .accessibilityIdentifier("editor.add")
                             .disabled(currentInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                         }
 
@@ -137,6 +139,7 @@ struct IdeaInputView: View {
                         } label: {
                             Label("Save Draft", systemImage: "doc.badge.plus")
                         }
+                        .accessibilityIdentifier("editor.saveDraft")
                         
                         Button(role: .destructive) {
                             showingSkipAlert = true
@@ -146,6 +149,7 @@ struct IdeaInputView: View {
                     } label: {
                         Text("Options")
                     }
+                    .accessibilityIdentifier("editor.options")
                 }
                 
                 ToolbarItem(placement: .navigationBarTrailing) {
@@ -153,6 +157,7 @@ struct IdeaInputView: View {
                         completeList()
                     }
                     .fontWeight(.bold)
+                    .accessibilityIdentifier("editor.complete")
                     .disabled(progress < 1.0)
                 }
             }
@@ -450,6 +455,7 @@ struct IdeaRow: View {
             } else {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(text)
+                        .accessibilityIdentifier("editor.idea.\(index)")
                         .font(.body)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(12)
@@ -608,6 +614,7 @@ struct ExportView: View {
                         handlePromptUsage()
                         onComplete()
                     }
+                    .accessibilityIdentifier("export.done")
                     .font(.headline)
                 }
                 .padding()
@@ -677,7 +684,7 @@ struct ExportView: View {
                 Button {
                     handlePromptUsage()
                     let remixText = "What if you combined '\(idea1)' with '\(idea2)'?"
-                    let defaultListSize = UserDefaults.standard.integer(forKey: "defaultListSize")
+                    let defaultListSize = UserDefaults.app.integer(forKey: "defaultListSize")
                     let suggestedCount = defaultListSize > 0 ? defaultListSize : 10
                     let remixPrompt = Prompt(
                         text: remixText,

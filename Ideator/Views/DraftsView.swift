@@ -42,6 +42,7 @@ struct DraftsView: View {
                 .accessibilityHidden(true)
             
             Text("No Drafts Yet")
+                .accessibilityIdentifier("drafts.empty")
                 .font(.title2)
                 .fontWeight(.bold)
             
@@ -131,5 +132,6 @@ struct DraftRow: View {
             .padding(.vertical, 8)
         }
         .buttonStyle(PlainButtonStyle())
+        .accessibilityIdentifier("drafts.row")
     }
 }

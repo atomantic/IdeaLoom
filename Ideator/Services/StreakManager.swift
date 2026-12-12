@@ -35,11 +35,11 @@ final class StreakManager {
 
 
     private func loadStreakData() {
-        currentStreak = UserDefaults.standard.integer(forKey: streakKey)
-        longestStreak = UserDefaults.standard.integer(forKey: longestStreakKey)
-        totalCompletedLists = UserDefaults.standard.integer(forKey: totalCompletedKey)
+        currentStreak = UserDefaults.app.integer(forKey: streakKey)
+        longestStreak = UserDefaults.app.integer(forKey: longestStreakKey)
+        totalCompletedLists = UserDefaults.app.integer(forKey: totalCompletedKey)
         
-        if let dateData = UserDefaults.standard.data(forKey: lastCompletionKey),
+        if let dateData = UserDefaults.app.data(forKey: lastCompletionKey),
            let date = try? JSONDecoder().decode(Date.self, from: dateData) {
             lastCompletionDate = date
         }
@@ -49,16 +49,16 @@ final class StreakManager {
     }
     
     private func saveStreakData() {
-        UserDefaults.standard.set(currentStreak, forKey: streakKey)
-        UserDefaults.standard.set(longestStreak, forKey: longestStreakKey)
-        UserDefaults.standard.set(totalCompletedLists, forKey: totalCompletedKey)
+        UserDefaults.app.set(currentStreak, forKey: streakKey)
+        UserDefaults.app.set(longestStreak, forKey: longestStreakKey)
+        UserDefaults.app.set(totalCompletedLists, forKey: totalCompletedKey)
 
         if let lastDate = lastCompletionDate {
             if let dateData = try? JSONEncoder().encode(lastDate) {
-                UserDefaults.standard.set(dateData, forKey: lastCompletionKey)
+                UserDefaults.app.set(dateData, forKey: lastCompletionKey)
             }
         } else {
-            UserDefaults.standard.removeObject(forKey: lastCompletionKey)
+            UserDefaults.app.removeObject(forKey: lastCompletionKey)
         }
     }
 
@@ -127,11 +127,11 @@ final class StreakManager {
     // MARK: - Migration from completed lists
     private func rebuildFromCompletedIfNeeded() {
         let migrationFlag = "streak_migration_v1_done"
-        if UserDefaults.standard.bool(forKey: migrationFlag) { return }
+        if UserDefaults.app.bool(forKey: migrationFlag) { return }
 
         let completed = PersistenceManager.shared.loadCompleted().filter { $0.isComplete }
         guard !completed.isEmpty else {
-            UserDefaults.standard.set(true, forKey: migrationFlag)
+            UserDefaults.app.set(true, forKey: migrationFlag)
             return
         }
 
@@ -143,21 +143,21 @@ final class StreakManager {
         })
 
         guard let latestDay = completionDays.max() else {
-            UserDefaults.standard.set(true, forKey: migrationFlag)
+            UserDefaults.app.set(true, forKey: migrationFlag)
             return
         }
 
         let today = calendar.startOfDay(for: Date())
         // Only reconstruct if latest completion is today or yesterday (active streak)
         guard let yesterday = calendar.date(byAdding: .day, value: -1, to: today) else {
-            UserDefaults.standard.set(true, forKey: migrationFlag)
+            UserDefaults.app.set(true, forKey: migrationFlag)
             return
         }
         guard latestDay == today || latestDay == yesterday else {
             // No active streak; still set totals
             totalCompletedLists = completed.count
             saveStreakData()
-            UserDefaults.standard.set(true, forKey: migrationFlag)
+            UserDefaults.app.set(true, forKey: migrationFlag)
             return
         }
 
@@ -192,7 +192,7 @@ final class StreakManager {
         totalCompletedLists = completed.count
         lastCompletionDate = latestDay
         saveStreakData()
-        UserDefaults.standard.set(true, forKey: migrationFlag)
+        UserDefaults.app.set(true, forKey: migrationFlag)
         NotificationCenter.default.post(name: .streakUpdated, object: nil)
     }
     
@@ -209,7 +209,7 @@ final class StreakManager {
     var earnedAchievements: Set<String> = []
 
     private func loadEarnedAchievements() {
-        guard let data = UserDefaults.standard.data(forKey: achievementsKey),
+        guard let data = UserDefaults.app.data(forKey: achievementsKey),
               let achievements = try? JSONDecoder().decode(Set<String>.self, from: data) else {
             return
         }
@@ -218,7 +218,7 @@ final class StreakManager {
 
     private func saveEarnedAchievements() {
         if let data = try? JSONEncoder().encode(earnedAchievements) {
-            UserDefaults.standard.set(data, forKey: achievementsKey)
+            UserDefaults.app.set(data, forKey: achievementsKey)
         }
     }
 
@@ -268,12 +268,12 @@ final class StreakManager {
         longestStreak = 0
         lastCompletionDate = nil
         totalCompletedLists = 0
-        UserDefaults.standard.removeObject(forKey: streakKey)
-        UserDefaults.standard.removeObject(forKey: longestStreakKey)
-        UserDefaults.standard.removeObject(forKey: lastCompletionKey)
-        UserDefaults.standard.removeObject(forKey: totalCompletedKey)
-        UserDefaults.standard.removeObject(forKey: streakDatesKey)
-        UserDefaults.standard.removeObject(forKey: achievementsKey)
+        UserDefaults.app.removeObject(forKey: streakKey)
+        UserDefaults.app.removeObject(forKey: longestStreakKey)
+        UserDefaults.app.removeObject(forKey: lastCompletionKey)
+        UserDefaults.app.removeObject(forKey: totalCompletedKey)
+        UserDefaults.app.removeObject(forKey: streakDatesKey)
+        UserDefaults.app.removeObject(forKey: achievementsKey)
         earnedAchievements = []
         NotificationCenter.default.post(name: .streakUpdated, object: nil)
     }

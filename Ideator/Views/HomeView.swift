@@ -423,6 +423,7 @@ struct HomeView: View {
                 )
             }
             .buttonStyle(PlainButtonStyle())
+            .accessibilityIdentifier("home.dailyPrompt")
             .disabled(completedToday)
         }
     }

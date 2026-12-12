@@ -23,13 +23,13 @@ final class PackManager {
         loadAllPacks()
 
         // Grandfather any packs the user previously downloaded before IAP
-        let enabledPacks = UserDefaults.standard.dictionary(forKey: "enabledPacks") as? [String: Bool] ?? [:]
+        let enabledPacks = UserDefaults.app.dictionary(forKey: "enabledPacks") as? [String: Bool] ?? [:]
         let previouslyInstalled = Array(enabledPacks.keys)
         StoreManager.shared.grandfatherInstalledPacks(previouslyInstalled)
     }
 
     func loadAllPacks() {
-        let enabledPacks = UserDefaults.standard.dictionary(forKey: "enabledPacks") as? [String: Bool] ?? [:]
+        let enabledPacks = UserDefaults.app.dictionary(forKey: "enabledPacks") as? [String: Bool] ?? [:]
         allPacks = bundledPacks.map { bundled in
             var pack = bundled
             pack.isEnabled = enabledPacks[pack.id] ?? true
@@ -75,9 +75,9 @@ final class PackManager {
         if let index = allPacks.firstIndex(where: { $0.id == packId }) {
             allPacks[index].isEnabled = enabled
 
-            var enabledPacks = UserDefaults.standard.dictionary(forKey: "enabledPacks") as? [String: Bool] ?? [:]
+            var enabledPacks = UserDefaults.app.dictionary(forKey: "enabledPacks") as? [String: Bool] ?? [:]
             enabledPacks[packId] = enabled
-            UserDefaults.standard.set(enabledPacks, forKey: "enabledPacks")
+            UserDefaults.app.set(enabledPacks, forKey: "enabledPacks")
         }
     }
 

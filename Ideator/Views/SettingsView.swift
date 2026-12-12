@@ -32,6 +32,7 @@ struct SettingsView: View {
                     } label: {
                         settingsRow(icon: "folder.fill.badge.gearshape", color: .purple, title: "Obsidian Sync")
                     }
+                    .accessibilityIdentifier("settings.obsidian")
 
                     NavigationLink {
                         DataSettingsView(promptViewModel: promptViewModel, onShowOnboarding: onShowOnboarding)
@@ -293,10 +294,12 @@ struct SyncSettingsView: View {
                         }
                     }
                 ))
+                .accessibilityIdentifier("sync.toggle")
 
                 if obsidianSyncEnabled {
                     if let syncWarning {
                         Label(syncWarning, systemImage: "exclamationmark.triangle")
+                            .accessibilityIdentifier("sync.warning")
                             .font(.footnote)
                     }
                     if let name = obsidianFolderName {
@@ -319,6 +322,7 @@ struct SyncSettingsView: View {
                                 Text(isSyncing ? "Syncing…" : "Sync All Now")
                             }
                         }
+                        .accessibilityIdentifier("sync.now")
                     } else {
                         Button("Select Vault Folder") {
                             showFolderPicker = true
@@ -342,7 +346,7 @@ struct SyncSettingsView: View {
         .navigationTitle("Obsidian Sync")
         .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $showFolderPicker) {
-            FolderPicker(startDirectory: iCloudDriveHint) { url in
+            vaultPicker { url in
                 guard let url else { return }
                 isSyncing = true
                 ObsidianSyncManager.shared.saveBookmark(for: url) { saved in
@@ -373,6 +377,7 @@ struct SyncSettingsView: View {
         .alert("Turn off Obsidian Sync?", isPresented: $showDisableConfirmation) {
             Button("Cancel", role: .cancel) {}
             Button("Turn Off") { obsidianSyncEnabled = false }
+                .accessibilityIdentifier("sync.disable")
             Button("Turn Off & Delete Mirrored Files", role: .destructive) {
                 obsidianSyncEnabled = false
                 isSyncing = true
@@ -390,6 +395,24 @@ struct SyncSettingsView: View {
                 Text("Your idea lists will remain on this device. New lists will stop being mirrored to your vault.")
             }
         }
+    }
+
+    @ViewBuilder
+    private func vaultPicker(onPick: @escaping (URL?) -> Void) -> some View {
+        #if DEBUG && targetEnvironment(simulator)
+        if AppEnvironment.uiTestID != nil {
+            // Exercise the same cancellation callback without a system Files account.
+            Button("Cancel") {
+                showFolderPicker = false
+                onPick(nil)
+            }
+            .accessibilityIdentifier("sync.cancelPicker")
+        } else {
+            FolderPicker(startDirectory: iCloudDriveHint, onPick: onPick)
+        }
+        #else
+        FolderPicker(startDirectory: iCloudDriveHint, onPick: onPick)
+        #endif
     }
 }
 
@@ -502,15 +525,15 @@ struct DataSettingsView: View {
         PersistenceManager.shared.clearAll()
         promptViewModel.resetUsedPrompts()
         promptViewModel.reloadFavorites()
-        UserDefaults.standard.removeObject(forKey: "enabledPacks")
+        UserDefaults.app.removeObject(forKey: "enabledPacks")
         PromptService.shared.reloadPrompts()
         StreakManager.shared.resetAllStats()
 
-        UserDefaults.standard.set(false, forKey: "hasCompletedOnboarding")
+        UserDefaults.app.set(false, forKey: "hasCompletedOnboarding")
 
-        UserDefaults.standard.set(false, forKey: "enableNotifications")
-        UserDefaults.standard.removeObject(forKey: "notificationHour")
-        UserDefaults.standard.removeObject(forKey: "notificationMinute")
+        UserDefaults.app.set(false, forKey: "enableNotifications")
+        UserDefaults.app.removeObject(forKey: "notificationHour")
+        UserDefaults.app.removeObject(forKey: "notificationMinute")
 
         UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: ["daily-prompt"])
 

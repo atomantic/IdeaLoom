@@ -460,6 +460,7 @@ struct HistoryRow: View {
             .padding(.vertical, 8)
         }
         .buttonStyle(PlainButtonStyle())
+        .accessibilityIdentifier("history.row")
     }
 }
 

@@ -30,6 +30,7 @@ struct ContentView: View {
             .id(packsVersion)
             .tabItem {
                 Label("Home", systemImage: "house.fill")
+                    .accessibilityIdentifier("tab.home")
             }
             .tag(0)
             
@@ -40,6 +41,7 @@ struct ContentView: View {
             )
             .tabItem {
                 Label("Drafts", systemImage: "doc.text.fill")
+                    .accessibilityIdentifier("tab.drafts")
             }
             .badge(draftCount > 0 ? "\(draftCount)" : nil)
             .tag(1)
@@ -47,6 +49,7 @@ struct ContentView: View {
             HistoryView(promptViewModel: promptViewModel)
                 .tabItem {
                     Label("History", systemImage: "clock.fill")
+                        .accessibilityIdentifier("tab.history")
                 }
                 .tag(2)
 
@@ -64,6 +67,7 @@ struct ContentView: View {
             )
             .tabItem {
                 Label("Settings", systemImage: "gear")
+                    .accessibilityIdentifier("tab.settings")
             }
             .tag(4)
         }
@@ -76,6 +80,10 @@ struct ContentView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: .draftsChanged)) { _ in
             updateDraftCount()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .externalIdeasImported)) { _ in
+            promptViewModel.reloadFavorites()
+            promptViewModel.loadPrompts()
         }
         .onReceive(NotificationCenter.default.publisher(for: .dailyPromptTriggered)) { _ in
             startDailyPrompt()

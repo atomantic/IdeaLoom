@@ -43,12 +43,12 @@ final class StoreManager {
 
     private init() {
         // Load grandfathered packs from UserDefaults
-        let grandfathered = UserDefaults.standard.stringArray(forKey: grandfatheredKey) ?? []
+        let grandfathered = UserDefaults.app.stringArray(forKey: grandfatheredKey) ?? []
         grandfatheredPacks = Set(grandfathered)
         purchasedPacks = grandfatheredPacks.union(freePacks)
 
         // Restore promo-unlocked packs
-        if UserDefaults.standard.bool(forKey: promoRedeemedKey) {
+        if UserDefaults.app.bool(forKey: promoRedeemedKey) {
             purchasedPacks.formUnion(allPremiumPackIds)
         }
 
@@ -170,7 +170,7 @@ final class StoreManager {
         let nonCorePacks = installedPackIds.filter { !freePacks.contains($0) }
         guard !nonCorePacks.isEmpty else { return }
 
-        UserDefaults.standard.set(nonCorePacks, forKey: grandfatheredKey)
+        UserDefaults.app.set(nonCorePacks, forKey: grandfatheredKey)
         grandfatheredPacks = Set(nonCorePacks)
         purchasedPacks.formUnion(nonCorePacks)
         logger.info("🛒 grandfathered \(nonCorePacks.count) packs: \(nonCorePacks.joined(separator: ", "))")
@@ -183,7 +183,7 @@ final class StoreManager {
 
     /// Whether all packs have been unlocked via promo code
     var isPromoUnlocked: Bool {
-        UserDefaults.standard.bool(forKey: promoRedeemedKey)
+        UserDefaults.app.bool(forKey: promoRedeemedKey)
     }
 
     // MARK: - Promo Code Redemption
@@ -211,7 +211,7 @@ final class StoreManager {
             return false
         }
 
-        UserDefaults.standard.set(true, forKey: promoRedeemedKey)
+        UserDefaults.app.set(true, forKey: promoRedeemedKey)
         purchasedPacks.formUnion(allPremiumPackIds)
         PromptService.shared.reloadPrompts()
         logger.info("🛒 promo code redeemed — all packs unlocked")

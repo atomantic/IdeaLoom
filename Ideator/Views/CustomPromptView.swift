@@ -72,7 +72,7 @@ struct CustomPromptView: View {
         guard !trimmedText.isEmpty else { return }
         
         // Get the default list size from user settings
-        let defaultListSize = UserDefaults.standard.integer(forKey: "defaultListSize")
+        let defaultListSize = UserDefaults.app.integer(forKey: "defaultListSize")
         let suggestedCount = defaultListSize > 0 ? defaultListSize : 10
         
         // Create a custom prompt
