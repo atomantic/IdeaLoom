@@ -22,6 +22,18 @@ final class IdeatorUITests: XCTestCase {
         element.tap()
     }
 
+    // Use only for visible controls. Normal taps auto-scroll offscreen rows.
+    private func tapWhenHittable(_ element: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
+        // SwiftUI menus publish their accessibility elements before the
+        // opening transition has a valid activation point on slower runners.
+        guard element.waitForExistence(timeout: 30),
+              element.wait(for: \.isHittable, toEqual: true, timeout: 30) else {
+            XCTFail("Control never became tappable: \(element)", file: file, line: line)
+            return
+        }
+        element.tap()
+    }
+
     // UIKit occasionally drops SwiftUI tab identifiers after a relaunch.
     private func tab(_ title: String, in app: XCUIApplication) -> XCUIElement {
         let query = NSPredicate(format: "identifier == %@ OR label == %@", "tab.\(title.lowercased())", title)
@@ -59,7 +71,7 @@ final class IdeatorUITests: XCTestCase {
         tap(app.buttons["home.dailyPrompt"])
         addIdea("First thought", in: app)
         tap(app.buttons["editor.options"])
-        tap(app.buttons["editor.saveDraft"])
+        tapWhenHittable(app.buttons["editor.saveDraft"])
 
         let drafts = tab("Drafts", in: app)
         tap(drafts)
@@ -77,7 +89,7 @@ final class IdeatorUITests: XCTestCase {
         XCTAssertEqual(input.value as? String, "Second thought")
         // XCUIApplication.open relaunches the app, so deliver the same URL in process.
         tap(app.buttons["editor.options"])
-        tap(app.buttons["editor.testWidget"])
+        tapWhenHittable(app.buttons["editor.testWidget"])
         XCTAssertTrue(input.waitForExistence(timeout: 10))
         XCTAssertEqual(input.value as? String, "Second thought")
         XCTAssertEqual(first.label, "First thought")
@@ -104,14 +116,10 @@ final class IdeatorUITests: XCTestCase {
         // The launch configuration tests can leave the device in landscape.
         XCUIDevice.shared.orientation = .portrait
         app.launch()
-        let settings = tab("Settings", in: app)
-        XCTAssertTrue(settings.wait(for: \.isHittable, toEqual: true, timeout: 30))
-        settings.tap()
+        tapWhenHittable(tab("Settings", in: app))
         XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 30))
         let match = NSPredicate(format: "identifier == %@ OR label == %@", "settings.obsidian", "Obsidian Sync")
-        let row = app.buttons.matching(match).firstMatch
-        XCTAssertTrue(row.wait(for: \.isHittable, toEqual: true, timeout: 30))
-        row.tap()
+        tapWhenHittable(app.buttons.matching(match).firstMatch)
         let toggle = app.switches["sync.toggle"]
         XCTAssertTrue(toggle.waitForExistence(timeout: 15))
         // SwiftUI exposes the whole form row as a switch on some iOS versions.
