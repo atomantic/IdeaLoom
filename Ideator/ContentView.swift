@@ -43,8 +43,9 @@ struct ContentView: View {
             .tabItem {
                 Label("Drafts", systemImage: "doc.text.fill")
                     .accessibilityIdentifier("tab.drafts")
+                    .accessibilityValue(draftCount == 0 ? "" : String(draftCount))
             }
-            .badge(draftCount > 0 ? "\(draftCount)" : nil)
+            .badge(draftCount)
             .tag(1)
             
             HistoryView(promptViewModel: promptViewModel)

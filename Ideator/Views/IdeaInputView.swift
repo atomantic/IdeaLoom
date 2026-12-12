@@ -5,6 +5,7 @@ struct IdeaInputView: View {
     let promptViewModel: PromptViewModel
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
     @FocusState private var isInputFocused: Bool
     @State private var currentInput = ""
     @State private var showingExportSheet = false
@@ -38,14 +39,13 @@ struct IdeaInputView: View {
     
     var body: some View {
         let progress = viewModel.getProgress()
+        let compact = verticalSizeClass == .compact
         NavigationStack {
             VStack(spacing: 0) {
-                progressHeader(progress)
-                
-                VStack(spacing: 16) {
-                    promptCard
-                        .padding(.horizontal)
-                    
+                if !compact { progressHeader(progress) }
+                VStack(spacing: compact ? 4 : 16) {
+                    if !compact { promptCard.padding(.horizontal) }
+
                     // Single input field at the top
                     VStack(alignment: .leading, spacing: 4) {
                         HStack(spacing: 12) {
@@ -115,7 +115,8 @@ struct IdeaInputView: View {
                                 }
                             }
                             
-                            if progress == 0 {
+                            if compact { promptCard }
+                            if progress == 0 && !compact {
                                 Text("Your ideas will appear here...")
                                     .font(.body)
                                     .foregroundColor(.secondary)
@@ -126,9 +127,9 @@ struct IdeaInputView: View {
                         .padding(.horizontal)
                     }
                 }
-                .padding(.top)
+                .padding(.top, compact ? 4 : 16)
             }
-            .navigationTitle("Add Your Ideas")
+            .navigationTitle(compact ? "\(Int(progress * 100))% · " + (viewModel.currentIdeaList?.prompt.text ?? "Ideas") : "Add Your Ideas")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
@@ -171,14 +172,14 @@ struct IdeaInputView: View {
                     .disabled(progress < 1.0)
                 }
             }
-            .toolbar {
-                ToolbarItemGroup(placement: .keyboard) {
-                    Spacer()
-                    Button("Add") {
-                        addIdea()
-                    }
-                    .fontWeight(.bold)
-                    .disabled(currentInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if !compact && isInputFocused && !currentInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    Button("Add", action: addIdea)
+                        .fontWeight(.bold)
+                        .buttonStyle(.bordered)
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                        .padding(.horizontal)
+                        .padding(.bottom, 4)
                 }
             }
         }

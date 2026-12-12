@@ -36,6 +36,15 @@ final class IdeatorUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts[text].waitForExistence(timeout: 10))
     }
 
+    func testLandscapeIdeaEntryKeepsAddButtonAboveKeyboard() {
+        XCUIDevice.shared.orientation = .landscapeLeft
+        defer { XCUIDevice.shared.orientation = .portrait }
+        let app = XCUIApplication.isolated()
+        app.launch()
+        tap(app.buttons["home.dailyPrompt"])
+        addIdea("Landscape thought", in: app)
+    }
+
     func testWidgetColdLaunchOpensDailyPrompt() throws {
         let app = XCUIApplication.isolated()
         app.open(try XCTUnwrap(URL(string: "idealoom://start")))
@@ -44,6 +53,7 @@ final class IdeatorUITests: XCTestCase {
     }
 
     func testResumeDraftCompleteOnceAndPersistHistory() {
+        XCUIDevice.shared.orientation = .portrait
         let app = XCUIApplication.isolated()
         app.launch()
         tap(app.buttons["home.dailyPrompt"])
