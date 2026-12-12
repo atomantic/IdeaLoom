@@ -5,221 +5,270 @@ private let logger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "net.shad
 
 final class PersistenceManager {
     static let shared = PersistenceManager()
-    
-    private let draftsKey = "ideator_drafts"
-    private let completedKey = "ideator_completed"
-    private let customPromptsKey = "custom_prompts"
-    private let favoritePromptIdsKey = "favorite_prompt_ids"
-    private let starredIdeaKeysKey = "starred_idea_keys"
 
     private let defaults: UserDefaults
     private let sync: ObsidianSyncManager
+    private let store: LibraryStore
 
-    init(defaults: UserDefaults = .standard, sync: ObsidianSyncManager = .shared) {
+    init(defaults: UserDefaults = .app, sync: ObsidianSyncManager = .shared) {
         self.defaults = defaults
         self.sync = sync
+        store = LibraryStore(defaults: defaults)
     }
-    
-    func saveDraft(_ ideaList: IdeaList) {
-        var drafts = loadDrafts()
 
-        let existing = drafts.firstIndex(where: { $0.id == ideaList.id })
-        if let index = existing {
-            drafts[index] = ideaList
+    var isLibraryAvailable: Bool {
+        (try? store.transaction { _ in true }) ?? false
+    }
+
+    func librarySnapshot() throws -> LibrarySnapshot {
+        try store.transaction { try $0.snapshot() }
+    }
+
+    func versionedSnapshot() throws -> (LibrarySnapshot, Int64) {
+        try store.transaction { rows in
+            try (rows.snapshot(), rows.revision())
+        }
+    }
+
+    func cloudCheckpoint() throws -> Data? {
+        try store.transaction { try $0.metadata(.checkpoint) }
+    }
+
+    func saveCloudCheckpoint(_ data: Data) throws {
+        try store.transaction(write: true) { rows in
+            try Task.checkCancellation()
+            try rows.set(data, for: .checkpoint)
+        }
+    }
+
+    private func post(_ name: Notification.Name, ids: Set<UUID>? = nil) {
+        if Thread.isMainThread {
+            NotificationCenter.default.post(name: name, object: ids)
         } else {
-            drafts.append(ideaList)
-        }
-
-        save(drafts, forKey: draftsKey)
-        sync.syncIdeaList(ideaList)
-        if existing == nil {
-            NotificationCenter.default.post(name: .draftsChanged, object: nil)
+            DispatchQueue.main.async { NotificationCenter.default.post(name: name, object: ids) }
         }
     }
-    
-    func loadDrafts() -> [IdeaList] {
-        load(forKey: draftsKey) ?? []
-    }
-    
-    func deleteDraft(withId id: UUID) {
-        removeDraft(id: id, completing: false)
-    }
 
-    private func removeDraft(id: UUID, completing: Bool) {
-        var drafts = loadDrafts()
-        guard let removed = drafts.first(where: { $0.id == id }) else { return }
-        drafts.removeAll { $0.id == id }
-        save(drafts, forKey: draftsKey)
-
-        // Only delete from Obsidian if not also saved as completed
-        NotificationCenter.default.post(name: .draftsChanged, object: nil)
-        if !completing, !loadCompleted().contains(where: { $0.id == id }) {
-            sync.deleteFile(for: removed)
+    // Keep notifications and file work outside the transaction. A reader may
+    // synchronously reload data in response to a notification.
+    private func perform<T>(_ action: () throws -> T) -> T? {
+        do { return try action() }
+        catch {
+            logger.error("Local library operation failed: \(String(describing: type(of: error)))")
+            post(.libraryWriteFailed)
+            return nil
         }
     }
-    
-    func saveCompleted(_ ideaList: IdeaList) {
-        var completed = loadCompleted()
-        var saved = ideaList
-        if let index = completed.firstIndex(where: { $0.id == ideaList.id }) {
-            saved.completedAt = completed[index].completionDate
-            completed[index] = saved
-        } else {
-            saved.completedAt = ideaList.completionDate
-            completed.append(saved)
-        }
 
-        save(completed, forKey: completedKey)
-        sync.syncIdeaList(saved)
-        removeDraft(id: ideaList.id, completing: true)
-        NotificationCenter.default.post(name: .completedListsChanged, object: nil)
-    }
-    
-    func loadCompleted() -> [IdeaList] {
-        load(forKey: completedKey) ?? []
-    }
-    
-    func deleteCompleted(withId id: UUID) {
-        var completed = loadCompleted()
-        let removed = completed.first { $0.id == id }
-        completed.removeAll { $0.id == id }
-        save(completed, forKey: completedKey)
-
-        if let removed {
-            NotificationCenter.default.post(name: .completedListsChanged, object: nil)
-            sync.deleteFile(for: removed)
-        }
-    }
-    
-    func getDraft(for prompt: Prompt) -> IdeaList? {
-        loadDrafts().first { $0.prompt.id == prompt.id }
-    }
-    
-    /// Merges ideas imported from the Obsidian vault. Writes storage directly
-    /// instead of going through `saveDraft`/`saveCompleted` so an import doesn't
-    /// bounce straight back out to the vault as a fresh write.
     @discardableResult
-    func applyImportedIdeas(_ imported: [UUID: [String]], expecting: [UUID: IdeaList]? = nil) -> Set<UUID> {
-        guard !imported.isEmpty else { return [] }
-        var applied = Set<UUID>()
-
-        var drafts: [IdeaList] = load(forKey: draftsKey) ?? []
-        var completed: [IdeaList] = load(forKey: completedKey) ?? []
-
-        func apply(to lists: inout [IdeaList]) -> Bool {
-            var changed = false
-            for index in lists.indices {
-                guard let ideas = imported[lists[index].id], ideas != lists[index].ideas else { continue }
-                if let expecting {
-                    guard let prior = expecting[lists[index].id], prior.ideas == lists[index].ideas,
-                          prior.modifiedDate == lists[index].modifiedDate else { continue }
-                }
-                applied.insert(lists[index].id)
-                lists[index].ideas = ideas
-                if lists[index].isComplete {
-                    lists[index].completedAt = lists[index].completionDate
-                }
-                lists[index].modifiedDate = Date()
-                changed = true
+    func saveDraft(_ ideaList: IdeaList) -> Bool {
+        var draft = ideaList
+        draft.isComplete = false
+        guard let inserted = perform({
+            try store.transaction(write: true) { rows in
+                let previous = try rows.list(id: draft.id)
+                guard previous?.isComplete != true else { throw LibraryStore.Failure.invalidData }
+                try rows.put(draft, mode: .local(previous: previous))
+                return previous == nil
             }
-            return changed
+        }) else { return false }
+        sync.syncIdeaList(draft)
+        if inserted { post(.draftsChanged) }
+        post(.libraryDidChange)
+        return true
+    }
+
+    func loadDrafts() -> [IdeaList] {
+        perform { try store.transaction { try $0.lists(completed: false) } } ?? []
+    }
+
+    func loadList(id: UUID) -> IdeaList? {
+        perform { try store.transaction { try $0.list(id: id) } } ?? nil
+    }
+
+    func loadLists(ids: Set<UUID>? = nil) -> [IdeaList] {
+        perform {
+            try store.transaction { rows in
+                if let ids { return try rows.lists(ids: ids) }
+                return try rows.lists(completed: false) + rows.lists(completed: true)
+            }
+        } ?? []
+    }
+
+    func getDraft(for prompt: Prompt) -> IdeaList? {
+        perform { try store.transaction { try $0.draft(promptID: prompt.id) } } ?? nil
+    }
+
+    @discardableResult
+    func saveCompleted(_ ideaList: IdeaList) -> Bool {
+        var saved = ideaList
+        saved.isComplete = true
+        guard let removedDraft = perform({
+            try store.transaction(write: true) { rows in
+                let previous = try rows.list(id: saved.id)
+                if let previous, previous.isComplete {
+                    saved.completedAt = previous.completionDate
+                } else {
+                    saved.completedAt = saved.completionDate
+                }
+                try rows.put(saved, mode: .local(previous: previous))
+                return previous?.isComplete == false
+            }
+        }) else { return false }
+        sync.syncIdeaList(saved)
+        if removedDraft { post(.draftsChanged) }
+        post(.completedListsChanged)
+        post(.libraryDidChange)
+        return true
+    }
+
+    func loadCompleted() -> [IdeaList] {
+        perform { try store.transaction { try $0.lists(completed: true) } } ?? []
+    }
+
+    func deleteDraft(withId id: UUID) { delete(id, completed: false) }
+    func deleteCompleted(withId id: UUID) { delete(id, completed: true) }
+
+    private func delete(_ id: UUID, completed: Bool) {
+        let removed: IdeaList? = perform {
+            try store.transaction(write: true) { rows -> IdeaList? in
+                guard let list = try rows.list(id: id), list.isComplete == completed else { return nil }
+                try rows.delete(id: id)
+                return list
+            }
+        } ?? nil
+        guard let removed else { return }
+        sync.deleteFile(for: removed)
+        post(completed ? .completedListsChanged : .draftsChanged)
+        post(.libraryDidChange)
+    }
+
+    /// Only accept edits to the version originally read. Saving a conflict
+    /// copy and replacing the original must succeed or roll back together.
+    @discardableResult
+    func applyImportedIdeas(_ imported: [UUID: [String]], expecting: [UUID: IdeaList]? = nil,
+                            savingCopy copy: IdeaList? = nil) -> Set<UUID> {
+        guard !imported.isEmpty else { return [] }
+        let applied: Set<UUID> = perform {
+            try store.transaction(write: true) { rows in
+                var applied = Set<UUID>()
+                for var list in try rows.lists(ids: Set(imported.keys)) {
+                    guard let ideas = imported[list.id], ideas != list.ideas else { continue }
+                    if let expecting {
+                        guard let prior = expecting[list.id], prior.ideas == list.ideas,
+                              prior.modifiedDate == list.modifiedDate, prior.isComplete == list.isComplete else { continue }
+                    }
+                    list.ideas = ideas
+                    if list.isComplete { list.completedAt = list.completionDate }
+                    list.modifiedDate = Date()
+                    try rows.put(list)
+                    applied.insert(list.id)
+                }
+                if let copy, !applied.isEmpty {
+                    guard !copy.isComplete, applied.count == imported.count else { throw LibraryStore.Failure.invalidData }
+                    try rows.put(copy, mode: .insert)
+                }
+                return applied
+            }
+        } ?? []
+        guard !applied.isEmpty else { return [] }
+        if let copy {
+            sync.syncIdeaList(copy)
+            post(.draftsChanged)
         }
-
-        let draftsChanged = apply(to: &drafts)
-        let completedChanged = apply(to: &completed)
-
-        guard draftsChanged || completedChanged else { return [] }
-
-        if draftsChanged { save(drafts, forKey: draftsKey) }
-        if completedChanged { save(completed, forKey: completedKey) }
-        logger.info("Imported external vault changes")
-        NotificationCenter.default.post(name: .externalIdeasImported, object: nil)
+        post(.externalIdeasImported)
+        post(.libraryDidChange)
         return applied
     }
 
-    private func save<T: Codable>(_ object: T, forKey key: String) {
-        do {
-            let data = try JSONEncoder().encode(object)
-            defaults.set(data, forKey: key)
-        } catch {
-            logger.error("Failed to save \(key): \(error.localizedDescription)")
+    /// Commit one remote batch without echoing it to either sync service.
+    @discardableResult
+    func applyCloudChanges(upserting lists: [IdeaList], deleting ids: Set<UUID>, customPrompts: [Prompt],
+                           favoritePromptIds: Set<UUID>, starredIdeaKeys: Set<String>,
+                           expecting revision: Int64? = nil, checkpoint: Data? = nil) throws -> Bool {
+        let accepted = try store.transaction(write: true) { rows in
+            try Task.checkCancellation()
+            if let revision, try rows.revision() != revision { return false }
+            for id in ids { try rows.delete(id: id) }
+            for list in lists {
+                guard !ids.contains(list.id) else { throw LibraryStore.Failure.invalidData }
+                try rows.put(list)
+            }
+            try rows.replaceMetadata(prompts: customPrompts, favorites: favoritePromptIds, stars: starredIdeaKeys)
+            if let checkpoint { try rows.set(checkpoint, for: .checkpoint) }
+            try Task.checkCancellation()
+            return true
         }
-    }
-    
-    private func load<T: Codable>(forKey key: String) -> T? {
-        guard let data = defaults.data(forKey: key) else {
-            return nil
-        }
-        
-        do {
-            return try JSONDecoder().decode(T.self, from: data)
-        } catch {
-            logger.error("Failed to load \(key): \(error.localizedDescription)")
-            return nil
-        }
-    }
-    
-    func clearAll() {
-        sync.cancelPendingWrites()
-        defaults.removeObject(forKey: draftsKey)
-        defaults.removeObject(forKey: completedKey)
-        defaults.removeObject(forKey: customPromptsKey)
-        defaults.removeObject(forKey: favoritePromptIdsKey)
-        defaults.removeObject(forKey: starredIdeaKeysKey)
-        NotificationCenter.default.post(name: .draftsChanged, object: nil)
-        NotificationCenter.default.post(name: .completedListsChanged, object: nil)
+        guard accepted else { return false }
+        post(.draftsChanged)
+        post(.completedListsChanged)
+        post(.externalIdeasImported, ids: ids.union(lists.map(\.id)))
+        return true
     }
 
-    // MARK: - Starred Ideas (Best Ideas Collection)
+    @discardableResult
+    func clearAll() -> Bool {
+        guard perform({ try store.transaction(write: true) { try $0.clear() } }) != nil else { return false }
+        sync.cancelPendingWrites()
+        for key in LibraryStore.Key.legacy { defaults.removeObject(forKey: key.rawValue) }
+        post(.draftsChanged)
+        post(.completedListsChanged)
+        post(.libraryDidChange)
+        return true
+    }
 
     func loadStarredIdeaKeys() -> Set<String> {
-        load(forKey: starredIdeaKeysKey) ?? []
+        perform { try store.transaction { try $0.metadata(.stars) ?? [] } } ?? []
     }
 
     func saveStarredIdeaKeys(_ keys: Set<String>) {
-        save(keys, forKey: starredIdeaKeysKey)
-        NotificationCenter.default.post(name: .completedListsChanged, object: nil)
+        guard perform({ try store.transaction(write: true) { try $0.set(keys, for: .stars) } }) != nil else { return }
+        post(.completedListsChanged)
+        post(.libraryDidChange)
     }
 
-    // MARK: - Favorite Prompts
-
     func loadFavoritePromptIds() -> Set<UUID> {
-        load(forKey: favoritePromptIdsKey) ?? []
+        perform { try store.transaction { try $0.metadata(.favorites) ?? [] } } ?? []
     }
 
     func saveFavoritePromptIds(_ ids: Set<UUID>) {
-        save(ids, forKey: favoritePromptIdsKey)
+        guard perform({ try store.transaction(write: true) { try $0.set(ids, for: .favorites) } }) != nil else { return }
+        post(.libraryDidChange)
     }
-    
-    // Custom Prompts Management
+
+    func loadCustomPrompts() -> [Prompt] {
+        perform { try store.transaction { try $0.metadata(.prompts) ?? [] } } ?? []
+    }
+
     func saveCustomPrompt(_ prompt: Prompt) {
-        var prompts = loadCustomPrompts()
-        
-        // Check if prompt already exists by text
-        if !prompts.contains(where: { $0.text == prompt.text }) {
-            prompts.append(prompt)
-            save(prompts, forKey: customPromptsKey)
+        updatePrompts { prompts in
+            if !prompts.contains(where: { $0.text == prompt.text }) { prompts.append(prompt) }
         }
     }
-    
-    func loadCustomPrompts() -> [Prompt] {
-        load(forKey: customPromptsKey) ?? []
-    }
-    
+
     func deleteCustomPrompt(withId id: UUID) {
-        var prompts = loadCustomPrompts()
-        prompts.removeAll { $0.id == id }
-        save(prompts, forKey: customPromptsKey)
+        updatePrompts { $0.removeAll { $0.id == id } }
+    }
+
+    private func updatePrompts(_ update: (inout [Prompt]) -> Void) {
+        let changed = perform {
+            try store.transaction(write: true) { rows in
+                let current: [Prompt] = try rows.metadata(.prompts) ?? []
+                var updated = current
+                update(&updated)
+                guard updated != current else { return false }
+                try rows.set(updated, for: .prompts)
+                return true
+            }
+        }
+        if changed == true { post(.libraryDidChange) }
     }
 }
-
-// MARK: - Notification Names
 
 extension Notification.Name {
     static let draftsChanged = Notification.Name("draftsChanged")
     static let completedListsChanged = Notification.Name("completedListsChanged")
-
-    /// Posted after edits made outside the app (in the Obsidian vault) have been
-    /// merged into local storage, so visible lists can reload.
     static let externalIdeasImported = Notification.Name("externalIdeasImported")
+    static let libraryDidChange = Notification.Name("libraryDidChange")
+    static let libraryWriteFailed = Notification.Name("libraryWriteFailed")
 }
