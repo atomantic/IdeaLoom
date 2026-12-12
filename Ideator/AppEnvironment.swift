@@ -45,3 +45,9 @@ extension UserDefaults {
         return isolated
     }()
 }
+
+#if DEBUG && targetEnvironment(simulator)
+extension Notification.Name {
+    static let testWidgetURL = Notification.Name("testWidgetURL")
+}
+#endif

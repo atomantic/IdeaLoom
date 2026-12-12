@@ -142,6 +142,15 @@ struct IdeaInputView: View {
                         }
                         .accessibilityIdentifier("editor.saveDraft")
                         
+                        #if DEBUG && targetEnvironment(simulator)
+                        if AppEnvironment.uiTestID != nil, let url = URL(string: "idealoom://start") {
+                            Button("Open Widget") {
+                                NotificationCenter.default.post(name: .testWidgetURL, object: url)
+                            }
+                            .accessibilityIdentifier("editor.testWidget")
+                        }
+                        #endif
+
                         Button(role: .destructive) {
                             showingSkipAlert = true
                         } label: {
