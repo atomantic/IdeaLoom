@@ -17,7 +17,7 @@ Measured December 11, 2026 on the same iPhone Air simulator running iOS 26.5 on 
 
 Each library starts with half four-idea drafts and half ten-idea completed lists. The defaults baseline reproduces the array operations in `2d6f9fa`, including the completed-list reread when removing a draft. The SQLite path uses the app's actual models, migration and persistence manager. The harness substitutes disconnected vault and pack services. It loads both collections as the app does on startup, adds an idea to each of 21 distinct drafts, completes those drafts and repeatedly loads and sorts History by completion date. The timings cover synchronous persistence and sorting. They exclude setup, view rendering and network activity.
 
-SQLite reduced the median for all three tasks at each size. Opening History on a fresh connection still decodes every completed row and took longer than reading one defaults array. Peak memory was slightly higher at 100 lists. That size also saw a higher p95 for adding an idea. These are simulator measurements on a busy host. Recheck tail latency and cold launch on device before setting fixed budgets. Moving initial History loading off the main thread is a useful follow-up.
+SQLite reduced the median for all three tasks at each size. Opening History on a fresh connection still decodes every completed row and took longer than reading one defaults array. Peak memory was slightly higher at 100 lists. That size also saw a higher p95 for adding an idea. These are simulator measurements on a busy host. Recheck tail latency and cold launch on device before setting fixed budgets. The app now performs migration and the first read of both collections off the main thread while showing a progress indicator.
 
 ## Migration and recovery
 

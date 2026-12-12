@@ -8,6 +8,7 @@
 import SwiftUI
 
 struct ContentView: View {
+    var dailyRequest = 0
     @State private var promptViewModel = PromptViewModel()
     @State private var ideaListViewModel = IdeaListViewModel()
     @State private var selectedTab = 0
@@ -85,12 +86,8 @@ struct ContentView: View {
             promptViewModel.reloadFavorites()
             promptViewModel.loadPrompts()
         }
-        .onReceive(NotificationCenter.default.publisher(for: .dailyPromptTriggered)) { _ in
-            startDailyPrompt()
-        }
-        .onOpenURL { url in
-            guard url.scheme == "idealoom", url.host == "start" else { return }
-            startDailyPrompt()
+        .onChange(of: dailyRequest, initial: true) { _, request in
+            if request > 0 { startDailyPrompt() }
         }
         .onReceive(NotificationCenter.default.publisher(for: .promptsReloaded)) { _ in
             promptViewModel.loadPrompts()

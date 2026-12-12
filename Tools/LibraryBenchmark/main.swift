@@ -44,7 +44,8 @@ func measure(_ action: (Int) throws -> Void) rethrows -> [Double] {
 }
 
 try seed()
-let manager = PersistenceManager(defaults: defaults)
+var manager: PersistenceManager! = PersistenceManager(defaults: defaults)
+defer { manager = nil }
 let drafts = isLegacy ? try read(draftKey) : manager.loadDrafts()
 // Home loads completed lists on appearance, before the first editing session.
 let homeCount = isLegacy ? try read(historyKey).count : manager.loadCompleted().count

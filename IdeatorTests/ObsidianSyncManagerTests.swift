@@ -21,6 +21,11 @@ final class ObsidianSyncManagerTests: XCTestCase {
 
     override func tearDownWithError() throws {
         sync.isEnabled = false
+        storage = nil
+        let database = LibraryStore(defaults: defaults).url
+        for suffix in ["", "-wal", "-shm"] {
+            try? FileManager.default.removeItem(atPath: database.path + suffix)
+        }
         defaults.removePersistentDomain(forName: suite)
         try FileManager.default.removeItem(at: root)
     }
