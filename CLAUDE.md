@@ -83,7 +83,7 @@ marketing version is fine (that is what `./deploy.sh` does); re-sending the same
 - **Services** (`Ideator/Services/`): Core services
   - `PromptService.swift`: Loads and manages prompts
   - `PackManager.swift`: Loads bundled prompt packs, manages enabled state
-  - `PersistenceManager.swift`: UserDefaults persistence
+  - `PersistenceManager.swift`: Transactional SQLite storage and migration from UserDefaults
   - `ExportManager.swift`: Export to Apple Notes
 
 - **ViewModels** (`Ideator/ViewModels/`): View logic
@@ -125,7 +125,7 @@ Prompt files use tab-separated values:
 
 - **App Store Name**: Idea Loom
 - **Bundle ID**: net.shadowpuppet.ideator
-- **Version**: 1.3.3
+- **Version**: 1.4.0
 - **Target iOS**: 18.2+
 
 ## Development Notes
