@@ -38,6 +38,44 @@ final class PersistenceManagerTests: XCTestCase {
         return IdeaList(prompt: prompt, ideas: ideas, isComplete: isComplete)
     }
 
+    func testColdHomeLoadsOnlyMatchingHistoryInStableOrder() throws {
+        let daily = makeIdeaList(promptText: "Daily", isComplete: true)
+        let other = makeIdeaList(promptText: "Other", isComplete: true)
+        let unrelated = makeIdeaList(promptText: "Unrelated", isComplete: true)
+        let draft = IdeaList(prompt: daily.prompt, ideas: ["Draft"])
+        for list in [other, daily, unrelated] { XCTAssertTrue(manager.saveCompleted(list)) }
+        XCTAssertTrue(manager.saveDraft(draft))
+        let keys: Set<String> = ["\(daily.id):Idea 1", "\(other.id):Idea 2", "\(draft.id):Draft", "invalid", "\(UUID()):stale"]
+        manager.saveStarredIdeaKeys(keys)
+        defaults.set(true, forKey: "PromptUsageMigrationCompleted")
+        defaults.set(true, forKey: "streak_migration_v1_done")
+        let cold = openLibrary()
+        try cold.prepareForLaunch()
+        XCTAssertEqual(cold.listCount(completed: false), 1)
+        XCTAssertEqual(cold.listCount(completed: true), 3)
+        let home = cold.homeHistory(promptID: daily.prompt.id)
+        XCTAssertEqual(home.lists.map(\.id), [other.id, daily.id])
+        XCTAssertEqual(home.stars, keys)
+        XCTAssertEqual(BestIdea.collect(from: home.lists, starredKeys: home.stars).map(\.key),
+                       BestIdea.collect(from: manager.loadCompleted(), starredKeys: keys).map(\.key))
+        manager.saveStarredIdeaKeys([])
+        XCTAssertTrue(cold.homeHistory(promptID: nil).lists.isEmpty)
+        XCTAssertEqual(cold.homeHistory(promptID: daily.prompt.id).lists.map(\.id), [daily.id])
+        XCTAssertTrue(manager.saveCompleted(draft))
+        XCTAssertEqual(cold.listCount(completed: false), 0)
+        XCTAssertEqual(cold.listCount(completed: true), 4)
+        XCTAssertEqual(cold.homeHistory(promptID: daily.prompt.id).lists.map(\.id), [daily.id, draft.id])
+    }
+
+    func testColdHomeHandlesMoreStarKeysThanTheSQLiteBindLimit() throws {
+        let starred = makeIdeaList(isComplete: true)
+        XCTAssertTrue(manager.saveCompleted(starred))
+        var keys = Set((0..<1100).map { _ in "\(UUID()):deleted" })
+        keys.insert("\(starred.id):Idea 1")
+        manager.saveStarredIdeaKeys(keys)
+        XCTAssertEqual(openLibrary().homeHistory(promptID: nil).lists.map(\.id), [starred.id])
+    }
+
     // MARK: - Drafts
 
     func testSaveDraft_loadDrafts_roundTrip() {
@@ -252,6 +290,7 @@ final class PersistenceManagerTests: XCTestCase {
         let damaged = Data("[{".utf8)
         defaults.set(raw, forKey: "ideator_drafts")
         defaults.set(damaged, forKey: "ideator_completed")
+        XCTAssertThrowsError(try manager.prepareForLaunch())
         XCTAssertThrowsError(try manager.librarySnapshot())
         XCTAssertFalse(manager.saveDraft(makeIdeaList()))
         XCTAssertFalse(manager.clearAll())

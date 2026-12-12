@@ -22,16 +22,35 @@ final class IdeatorUITests: XCTestCase {
         element.tap()
     }
 
+    // Use only for visible controls. Normal taps auto-scroll offscreen rows.
+    private func tapWhenHittable(_ element: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
+        // SwiftUI menus publish their accessibility elements before the
+        // opening transition has a valid activation point on slower runners.
+        guard element.waitForExistence(timeout: 30),
+              element.wait(for: \.isHittable, toEqual: true, timeout: 30) else {
+            XCTFail("Control never became tappable: \(element)", file: file, line: line)
+            return
+        }
+        element.tap()
+    }
+
     // UIKit occasionally drops SwiftUI tab identifiers after a relaunch.
     private func tab(_ title: String, in app: XCUIApplication) -> XCUIElement {
         let query = NSPredicate(format: "identifier == %@ OR label == %@", "tab.\(title.lowercased())", title)
         return app.tabBars.buttons.matching(query).firstMatch
     }
 
-    private func addIdea(_ text: String, in app: XCUIApplication) {
-        let input = app.textFields["editor.input"]
+    private func enterIdea(_ text: String, into input: XCUIElement) {
         tap(input)
         input.typeText(text)
+        // A busy simulator may still be delivering keystrokes when typeText returns.
+        let entered = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", text), object: input)
+        wait(for: [entered], timeout: 15)
+        XCTAssertEqual(input.value as? String, text)
+    }
+
+    private func addIdea(_ text: String, in app: XCUIApplication) {
+        enterIdea(text, into: app.textFields["editor.input"])
         tap(app.buttons["editor.add"])
         XCTAssertTrue(app.staticTexts[text].waitForExistence(timeout: 10))
     }
@@ -59,7 +78,7 @@ final class IdeatorUITests: XCTestCase {
         tap(app.buttons["home.dailyPrompt"])
         addIdea("First thought", in: app)
         tap(app.buttons["editor.options"])
-        tap(app.buttons["editor.saveDraft"])
+        tapWhenHittable(app.buttons["editor.saveDraft"])
 
         let drafts = tab("Drafts", in: app)
         tap(drafts)
@@ -72,12 +91,10 @@ final class IdeatorUITests: XCTestCase {
 
         // A widget tap must not replace an editor with unsaved input.
         let input = app.textFields["editor.input"]
-        tap(input)
-        input.typeText("Second thought")
-        XCTAssertEqual(input.value as? String, "Second thought")
+        enterIdea("Second thought", into: input)
         // XCUIApplication.open relaunches the app, so deliver the same URL in process.
         tap(app.buttons["editor.options"])
-        tap(app.buttons["editor.testWidget"])
+        tapWhenHittable(app.buttons["editor.testWidget"])
         XCTAssertTrue(input.waitForExistence(timeout: 10))
         XCTAssertEqual(input.value as? String, "Second thought")
         XCTAssertEqual(first.label, "First thought")
@@ -101,9 +118,13 @@ final class IdeatorUITests: XCTestCase {
     }
 
     private func openSyncSettings(in app: XCUIApplication) -> XCUIElement {
+        // The launch configuration tests can leave the device in landscape.
+        XCUIDevice.shared.orientation = .portrait
         app.launch()
-        tap(tab("Settings", in: app))
-        tap(app.buttons["settings.obsidian"])
+        tapWhenHittable(tab("Settings", in: app))
+        XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 30))
+        let match = NSPredicate(format: "identifier == %@ OR label == %@", "settings.obsidian", "Obsidian Sync")
+        tapWhenHittable(app.buttons.matching(match).firstMatch)
         let toggle = app.switches["sync.toggle"]
         XCTAssertTrue(toggle.waitForExistence(timeout: 15))
         // SwiftUI exposes the whole form row as a switch on some iOS versions.
@@ -139,6 +160,16 @@ final class IdeatorUITests: XCTestCase {
 
     func testLaunchPerformance() {
         let app = XCUIApplication.isolated()
+        if let raw = ProcessInfo.processInfo.environment["IDEALOOM_LAUNCH_SIZE"], let size = Int(raw) {
+            XCTAssertTrue([100, 1000, 10000].contains(size))
+            app.launchEnvironment["IDEALOOM_FIXTURE_SIZE"] = raw
+            app.launch()
+            let drafts = tab("Drafts", in: app)
+            XCTAssertTrue(drafts.waitForExistence(timeout: 60))
+            XCTAssertEqual((drafts.value as? String)?.filter(\.isNumber), String(size / 2))
+            app.launchEnvironment.removeValue(forKey: "IDEALOOM_FIXTURE_SIZE")
+            print("Prepared \(size) lists for launch measurement")
+        }
         // Launch signposts can be missing on a busy simulator. Time every
         // launch through the first usable Home control, excluding teardown.
         let options = XCTMeasureOptions()

@@ -96,7 +96,8 @@ actor CloudLibrary {
         #if targetEnvironment(simulator)
         available = false
         #else
-        available = Bundle.main.object(forInfoDictionaryKey: "IdeaLoomCloudKitEnabled") as? String == "YES"
+        available = AppEnvironment.uiTestID == nil
+            && Bundle.main.object(forInfoDictionaryKey: "IdeaLoomCloudKitEnabled") as? String == "YES"
             && ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil
         #endif
         enabled = available && UserDefaults.app.bool(forKey: enabledKey)

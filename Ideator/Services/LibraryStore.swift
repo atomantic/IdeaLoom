@@ -170,6 +170,31 @@ final class LibraryStore {
                             starredIdeaKeys: metadata(.stars) ?? [])
     }
 
+    func count(completed: Bool) throws -> Int {
+        if let lists = cached[completed] { return lists.count }
+        return Int(try scalar("SELECT count(*) FROM lists WHERE completed=\(completed ? 1 : 0)"))
+    }
+
+    /// Fetch only the lists that can affect today's prompt or Best Ideas.
+    /// Union rowids first so both indexes can be used, with no duplicate
+    /// results when a starred idea belongs to the daily prompt.
+    func homeLists(promptID: UUID?, stars: Set<String>) throws -> [IdeaList] {
+        let ids = Set(stars.compactMap { key -> String? in
+            guard let colon = key.firstIndex(of: ":") else { return nil }
+            return UUID(uuidString: String(key[..<colon]))?.uuidString
+        })
+        guard promptID != nil || !ids.isEmpty else { return [] }
+        // One JSON array avoids the SQLite bind limit for large star collections.
+        let keys = String(decoding: try JSONEncoder().encode(ids), as: UTF8.self)
+        return try query("""
+            SELECT payload FROM lists WHERE rowid IN (
+                SELECT rowid FROM lists WHERE prompt=? AND completed=1
+                UNION
+                SELECT rowid FROM lists WHERE id IN (SELECT value FROM json_each(?)) AND completed=1
+            ) ORDER BY rowid
+            """, [.text(promptID?.uuidString ?? ""), .text(keys)])
+    }
+
     func lists(completed: Bool) throws -> [IdeaList] {
         if let lists = cached[completed] { return lists }
         let lists: [IdeaList] = try query(

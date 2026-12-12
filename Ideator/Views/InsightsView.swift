@@ -1,13 +1,17 @@
 import SwiftUI
 
 struct InsightsView: View {
+    @State private var refreshID = 0
+    @State private var loaded = false
     @State private var insights = IdeaInsights()
     @State private var draftCount = 0
 
     var body: some View {
         NavigationStack {
             ScrollView(.vertical, showsIndicators: true) {
-                if insights.listCount == 0 {
+                if !loaded {
+                    ProgressView("Loading Insights…")
+                } else if insights.listCount == 0 {
                     emptyStateView
                 } else {
                     VStack(spacing: 24) {
@@ -22,22 +26,27 @@ struct InsightsView: View {
             }
             .navigationTitle("Insights")
             .navigationBarTitleDisplayMode(.inline)
-            .onAppear {
-                loadHistory()
-                draftCount = PersistenceManager.shared.loadDrafts().count
+            .task(id: refreshID) {
+                let result = await Task.detached(priority: .userInitiated) {
+                    let persistence = PersistenceManager.shared
+                    return IdeaInsights(completed: persistence.loadCompleted(), starredKeys: persistence.loadStarredIdeaKeys())
+                }.value
+                guard !Task.isCancelled else { return }
+                insights = result
+                loaded = true
+                draftCount = PersistenceManager.shared.listCount(completed: false)
             }
             .onReceive(NotificationCenter.default.publisher(for: .completedListsChanged)) { _ in loadHistory() }
             .onReceive(NotificationCenter.default.publisher(for: .externalIdeasImported)) { _ in loadHistory() }
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in loadHistory() }
             .onReceive(NotificationCenter.default.publisher(for: .draftsChanged)) { _ in
-                draftCount = PersistenceManager.shared.loadDrafts().count
+                draftCount = PersistenceManager.shared.listCount(completed: false)
             }
         }
     }
 
     private func loadHistory() {
-        let persistence = PersistenceManager.shared
-        insights = IdeaInsights(completed: persistence.loadCompleted(), starredKeys: persistence.loadStarredIdeaKeys())
+        refreshID += 1
     }
 
     // MARK: - Empty State
