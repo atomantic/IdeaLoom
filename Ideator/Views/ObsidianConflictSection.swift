@@ -69,7 +69,7 @@ private struct ObsidianReviewList: View {
 private struct LastSyncDate: View {
     let date: Date?
     var body: some View {
-        Text(date.map { "Last synced \($0.formatted())" } ?? "Never synced").font(.footnote).foregroundStyle(.secondary)
+        Text(date.map { "Last synced \($0.formatted())" } ?? "No recorded sync date").font(.footnote).foregroundStyle(.secondary)
     }
 }
 

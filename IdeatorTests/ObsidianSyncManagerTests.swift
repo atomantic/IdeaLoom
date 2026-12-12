@@ -306,4 +306,23 @@ final class ObsidianSyncManagerTests: XCTestCase {
         let summaries = await sync.reviewSummaries()
         XCTAssertTrue(summaries.isEmpty)
     }
+
+    func testResolvingOneReviewRetainsOtherIssueAndItsWarning() async throws {
+        let (review, firstFile) = try await offlineConflict()
+        let other = IdeaList(prompt: Prompt(text: "Another", category: .creative), ideas: ["Second"])
+        storage.saveDraft(other)
+        _ = await syncNow()
+        let file = try XCTUnwrap(files().first { $0.lastPathComponent != firstFile.lastPathComponent })
+        try replace("1. Second", with: "- Unsupported", in: file)
+        _ = await syncNow()
+        let all = await sync.reviewSummaries()
+        XCTAssertEqual(Set(all.map(\.id)), [review.local.id, other.id])
+        let result = await sync.resolve(review, keeping: .vault)
+        XCTAssertEqual(result, .resolved)
+        let remaining = await sync.reviewSummaries()
+        XCTAssertEqual(remaining.map(\.id), [other.id])
+        XCTAssertEqual(remaining.first?.issue, .malformed)
+        XCTAssertEqual(defaults.string(forKey: "obsidian_sync_warning"), "1 note needs attention.")
+        XCTAssertTrue(try String(contentsOf: file, encoding: .utf8).contains("- Unsupported"))
+    }
 }

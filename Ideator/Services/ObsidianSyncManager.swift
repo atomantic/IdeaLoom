@@ -16,7 +16,8 @@ final class ObsidianSyncManager {
             if failed > 0 || conflicts > 0 {
                 var text = "Synced \(synced) lists."
                 if conflicts > 0 {
-                    text += " \(conflicts) conflicting or unreadable notes were left untouched. Open Review Sync Issues to compare versions."
+                    let notes = conflicts == 1 ? "note was" : "notes were"
+                    text += " \(conflicts) conflicting or unreadable \(notes) left untouched. Open Review Sync Issues to compare versions."
                 }
                 if failed > 0 { text += " \(failed) failed. Check folder access and available storage, then retry." }
                 return text
@@ -66,7 +67,6 @@ final class ObsidianSyncManager {
                 // The previous vault's baseline must never authorize changes here.
                 defaults.removeObject(forKey: revisionKey)
                 defaults.removeObject(forKey: legacyKey)
-                defaults.removeObject(forKey: "obsidian_sync_warning")
                 reviews.removeAll()
                 saveReviews()
                 pending.removeAll()
@@ -129,7 +129,6 @@ final class ObsidianSyncManager {
             pending.removeAll()
             reviews.removeAll()
             saveReviews()
-            defaults.removeObject(forKey: "obsidian_sync_warning")
             persistPending()
         }
     }
@@ -139,7 +138,6 @@ final class ObsidianSyncManager {
             pending.remove(list.id)
             if reviews.removeValue(forKey: list.id) != nil {
                 saveReviews()
-                if reviews.isEmpty { defaults.removeObject(forKey: "obsidian_sync_warning") }
             }
             persistPending()
             if isEnabled { _ = removeMirrors(only: list.id) }
@@ -151,6 +149,7 @@ final class ObsidianSyncManager {
             pending.removeAll()
             persistPending()
             let failures = removeMirrors(only: nil)
+            saveReviews()
             DispatchQueue.main.async { completion(failures) }
         }
     }
@@ -175,6 +174,7 @@ final class ObsidianSyncManager {
                     do {
                         try vault.remove(revision)
                         revisions.removeValue(forKey: key)
+                        reviews.removeValue(forKey: key)
                     } catch { failures += 1 }
                 }
             }
@@ -198,8 +198,11 @@ final class ObsidianSyncManager {
     private func saveReviews() {
         if reviews.isEmpty {
             defaults.removeObject(forKey: Self.reviewsKey)
+            defaults.removeObject(forKey: "obsidian_sync_warning")
         } else if let data = try? JSONEncoder().encode(reviews) {
             defaults.set(data, forKey: Self.reviewsKey)
+            let warning = reviews.count == 1 ? "1 note needs attention." : "\(reviews.count) notes need attention."
+            defaults.set(warning, forKey: "obsidian_sync_warning")
         }
     }
 
@@ -218,7 +221,7 @@ final class ObsidianSyncManager {
                 guard let record = reviews[list.id] else { return nil }
                 let revision = revisions?[list.id]
                 return .init(id: list.id, title: list.prompt.formattedTitle, issue: record.issue,
-                             lastSynced: revision?.syncedAt ?? revision?.modified)
+                             lastSynced: revision?.syncedAt)
             }.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
         }
     }
@@ -290,7 +293,6 @@ final class ObsidianSyncManager {
                 reviews.removeValue(forKey: id)
                 persistPending()
                 saveReviews()
-                if reviews.isEmpty { defaults.removeObject(forKey: "obsidian_sync_warning") }
                 return .resolved
             } catch VaultMirror.Failure.conflict {
                 return .changed
@@ -395,10 +397,14 @@ final class ObsidianSyncManager {
         }
         persistPending()
         if previousReviews != reviews { saveReviews() }
-        if result.failed > 0 || result.conflicts > 0 {
-            defaults.set(result.message, forKey: "obsidian_sync_warning")
-        } else if reviews.isEmpty && (mode == .all || !previousReviews.isEmpty) {
-            defaults.removeObject(forKey: "obsidian_sync_warning")
+        // Batch totals can cover just one edited list. Keep the count of all
+        // outstanding notes until the final one has been resolved.
+        if reviews.isEmpty {
+            if result.failed > 0 {
+                defaults.set(result.message, forKey: "obsidian_sync_warning")
+            } else if mode == .all {
+                defaults.removeObject(forKey: "obsidian_sync_warning")
+            }
         }
         return result
     }
