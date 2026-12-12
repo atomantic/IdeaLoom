@@ -164,11 +164,17 @@ jobs:
             -destination 'generic/platform=iOS' \
             -archivePath build/Ideator.xcarchive \
             "${DEPLOYMENT_TARGET[@]}" \
-            -allowProvisioningUpdates \
-            -authenticationKeyPath "$GITHUB_WORKSPACE/AuthKey.p8" \
-            -authenticationKeyID "$APPSTORE_API_KEY_ID" \
-            -authenticationKeyIssuerID "$APPSTORE_ISSUER_ID" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
             archive
+
+          # Ephemeral runners have no development identity. Preserve the two
+          # App Group entitlements for Xcode's distribution signing at export.
+          APP=build/Ideator.xcarchive/Products/Applications/Ideator.app
+          codesign --force --sign - --entitlements IdeaLoomWidget/IdeaLoomWidget.entitlements \
+            "$APP/PlugIns/IdeaLoomWidgetExtension.appex"
+          codesign --force --sign - --entitlements Ideator/Ideator.entitlements "$APP"
 
       - name: Create exportOptions.plist
         run: |
