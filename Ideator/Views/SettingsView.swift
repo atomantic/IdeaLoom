@@ -35,6 +35,12 @@ struct SettingsView: View {
                     .accessibilityIdentifier("settings.obsidian")
 
                     NavigationLink {
+                        CloudSettingsView()
+                    } label: {
+                        settingsRow(icon: "icloud.fill", color: .blue, title: "iCloud Library")
+                    }
+
+                    NavigationLink {
                         DataSettingsView(promptViewModel: promptViewModel, onShowOnboarding: onShowOnboarding)
                     } label: {
                         settingsRow(icon: "chart.bar.fill", color: .orange, title: "Data & Stats")
@@ -297,6 +303,7 @@ struct SyncSettingsView: View {
                 .accessibilityIdentifier("sync.toggle")
 
                 if obsidianSyncEnabled {
+                    ObsidianConflictSection()
                     if let syncWarning {
                         Label(syncWarning, systemImage: "exclamationmark.triangle")
                             .accessibilityIdentifier("sync.warning")
@@ -517,12 +524,13 @@ struct DataSettingsView: View {
                 resetAllData()
             }
         } message: {
-            Text("This will delete local lists, custom prompts, favorites and streaks, and reset pack preferences. Purchases and files in your Obsidian vault will be kept. The app will show the introduction again on next launch. This action cannot be undone.")
+            Text("This will delete local lists, custom prompts, favorites and streaks, and reset pack preferences. iCloud sync will turn off. Your iCloud library, purchases and Obsidian files will be kept. The app will show the introduction again on next launch. This action cannot be undone.")
         }
     }
 
     private func resetAllData() {
-        PersistenceManager.shared.clearAll()
+        CloudSync.shared.setEnabled(false)
+        guard PersistenceManager.shared.clearAll() else { return }
         promptViewModel.resetUsedPrompts()
         promptViewModel.reloadFavorites()
         UserDefaults.app.removeObject(forKey: "enabledPacks")
