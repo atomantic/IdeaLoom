@@ -95,16 +95,23 @@ jobs:
 
       - name: Run unit tests
         run: |
-          # Try to find the best available simulator
-          if xcrun simctl list devices available | grep -q "iPhone 16"; then
-            DESTINATION="platform=iOS Simulator,name=iPhone 16"
-          elif xcrun simctl list devices available | grep -q "iPhone 15"; then
-            DESTINATION="platform=iOS Simulator,name=iPhone 15"
-          else
-            # Fallback to any available iOS Simulator
-            DESTINATION="platform=iOS Simulator,name=iPhone 14"
-          fi
-          
+          set -euo pipefail
+          # Use an exact device ID. A name match for iPhone 16 also matches 16e.
+          DEVICE_ID=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          devices = json.load(sys.stdin)["devices"]
+          runtimes = [key for key in devices if ".iOS-" in key]
+          def version(key):
+              parts = key.split(".iOS-")[1].split("-")
+              return tuple(int(part) for part in parts[:3] if part.isdigit())
+          for runtime in sorted(runtimes, key=version, reverse=True):
+              for device in devices[runtime]:
+                  if device["isAvailable"] and device["name"].startswith("iPhone"):
+                      print(device["udid"])
+                      sys.exit(0)
+          sys.exit("No available iPhone simulator")
+          ')
+          DESTINATION="platform=iOS Simulator,id=$DEVICE_ID"
           echo "Using destination: $DESTINATION"
           
           xcodebuild test \

@@ -10,9 +10,8 @@ Idea Loom (formerly Ideator) is an iOS SwiftUI app for daily creative brainstorm
 
 Do not pin a simulator name or OS version — installed runtimes drift, and a
 stale pin fails with "Unable to find a device matching the provided destination
-specifier". Resolve a device that is actually installed instead. (CI solves the
-same problem differently: `ci.yml` probes a hardcoded iPhone 16 → 15 → 14
-preference list.)
+specifier". Resolve an installed device instead. CI uses the UDID of an available iPhone
+on the newest installed iOS runtime.
 
 ```bash
 # Build — no simulator needed

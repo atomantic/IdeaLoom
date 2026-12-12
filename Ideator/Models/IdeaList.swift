@@ -7,6 +7,10 @@ struct IdeaList: Identifiable, Codable {
     let createdDate: Date
     var modifiedDate: Date
     var isComplete: Bool
+    // Older lists used the last edit date as their completion date. Preserve
+    // that value before the first local edit or import after upgrading.
+    var completedAt: Date?
+    var completionDate: Date { completedAt ?? modifiedDate }
     
     init(
         id: UUID = UUID(),
@@ -25,7 +29,12 @@ struct IdeaList: Identifiable, Codable {
     }
     
     var progress: Double {
-        Double(ideas.filter { !$0.isEmpty }.count) / Double(prompt.suggestedCount)
+        Self.progress(for: ideas, target: prompt.suggestedCount)
+    }
+
+    static func progress(for ideas: [String], target: Int) -> Double {
+        let filled = ideas.count { $0.contains { !$0.isWhitespace } }
+        return min(1, Double(filled) / Double(max(1, target)))
     }
     
     var formattedForExport: String {

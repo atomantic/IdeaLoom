@@ -2,8 +2,9 @@ import SwiftUI
 
 struct DraftsView: View {
     let ideaListViewModel: IdeaListViewModel
+    let promptViewModel: PromptViewModel
+    @Binding var isEditingDraft: Bool
     @State private var drafts: [IdeaList] = []
-    @State private var showingIdeaInput = false
     @State private var selectedDraft: IdeaList?
     
     var body: some View {
@@ -24,13 +25,11 @@ struct DraftsView: View {
             .onReceive(NotificationCenter.default.publisher(for: .externalIdeasImported)) { _ in
                 loadDrafts()
             }
-            .sheet(item: $selectedDraft, onDismiss: loadDrafts) { draft in
-                NavigationStack {
-                    IdeaInputView(viewModel: ideaListViewModel, promptViewModel: nil)
-                        .onAppear {
-                            ideaListViewModel.startNewList(with: draft.prompt)
-                        }
-                }
+            .sheet(item: $selectedDraft, onDismiss: {
+                isEditingDraft = false
+                loadDrafts()
+            }) { _ in
+                IdeaInputView(viewModel: ideaListViewModel, promptViewModel: promptViewModel)
             }
         }
     }
@@ -43,6 +42,7 @@ struct DraftsView: View {
                 .accessibilityHidden(true)
             
             Text("No Drafts Yet")
+                .accessibilityIdentifier("drafts.empty")
                 .font(.title2)
                 .fontWeight(.bold)
             
@@ -58,6 +58,8 @@ struct DraftsView: View {
         List {
             ForEach(drafts) { draft in
                 DraftRow(draft: draft) {
+                    ideaListViewModel.resumeDraft(draft)
+                    isEditingDraft = true
                     selectedDraft = draft
                 }
             }
@@ -130,5 +132,6 @@ struct DraftRow: View {
             .padding(.vertical, 8)
         }
         .buttonStyle(PlainButtonStyle())
+        .accessibilityIdentifier("drafts.row")
     }
 }

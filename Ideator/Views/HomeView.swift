@@ -12,6 +12,12 @@ struct HomeView: View {
     @State private var newAchievements: [(id: String, name: String, icon: String)] = []
     @State private var showPurchaseError = false
     @State private var purchaseErrorMessage = ""
+    @State private var bestIdeas: [BestIdea] = []
+    @State private var showingBestIdeas = false
+    @State private var dailyPrompt: Prompt?
+    @State private var dailyPromptCompleted = false
+    @State private var historyDay = Date.distantPast
+    @Environment(\.scenePhase) private var scenePhase
     @State private var searchText = ""
     @FocusState private var isSearchFocused: Bool
 
@@ -48,6 +54,9 @@ struct HomeView: View {
                 }
                 .padding()
             }
+            .navigationDestination(isPresented: $showingBestIdeas) {
+                BestIdeasFullView(bestIdeas: $bestIdeas)
+            }
             .onReceive(NotificationCenter.default.publisher(for: .streakUpdated)) { _ in
                 if let earned = streakManager.checkAndAwardAchievements() {
                     newAchievements = earned
@@ -75,6 +84,15 @@ struct HomeView: View {
                 Button("OK") {}
             } message: {
                 Text(purchaseErrorMessage)
+            }
+        }
+        .onAppear(perform: loadHistory)
+        .onReceive(NotificationCenter.default.publisher(for: .completedListsChanged)) { _ in loadHistory() }
+        .onReceive(NotificationCenter.default.publisher(for: .externalIdeasImported)) { _ in loadHistory() }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in loadHistory() }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active && historyDay != Calendar.current.startOfDay(for: Date()) {
+                loadHistory()
             }
         }
     }
@@ -326,8 +344,8 @@ struct HomeView: View {
 
     @ViewBuilder
     private var dailyPromptSection: some View {
-        if let dailyPrompt = promptViewModel.getDailyPrompt() {
-            let completedToday = hasDailyPromptBeenCompleted(dailyPrompt)
+        if let dailyPrompt {
+            let completedToday = dailyPromptCompleted
             Button {
                 if !completedToday {
                     ideaListViewModel.startNewList(with: dailyPrompt)
@@ -405,17 +423,22 @@ struct HomeView: View {
                 )
             }
             .buttonStyle(PlainButtonStyle())
+            .accessibilityIdentifier("home.dailyPrompt")
             .disabled(completedToday)
         }
     }
 
-    private func hasDailyPromptBeenCompleted(_ prompt: Prompt) -> Bool {
-        let completedLists = PersistenceManager.shared.loadCompleted()
+    private func loadHistory() {
+        let persistence = PersistenceManager.shared
+        let completed = persistence.loadCompleted()
         let calendar = Calendar.current
-        return completedLists.contains { list in
-            list.prompt.id == prompt.id &&
-            calendar.isDateInToday(list.modifiedDate)
+        historyDay = calendar.startOfDay(for: Date())
+        let prompt = promptViewModel.getDailyPrompt()
+        dailyPrompt = prompt
+        dailyPromptCompleted = completed.contains { list in
+            list.isComplete && list.prompt.id == prompt?.id && calendar.isDateInToday(list.completionDate)
         }
+        bestIdeas = BestIdea.collect(from: completed, starredKeys: persistence.loadStarredIdeaKeys())
     }
 
     private var seasonalInspirationSection: some View {
@@ -619,88 +642,59 @@ struct HomeView: View {
 
     @ViewBuilder
     private var bestIdeasSection: some View {
-        let starredKeys = PersistenceManager.shared.loadStarredIdeaKeys()
-        if !starredKeys.isEmpty {
-            let completedLists = PersistenceManager.shared.loadCompleted()
-            let bestIdeas = collectBestIdeas(from: completedLists, starredKeys: starredKeys)
-            if !bestIdeas.isEmpty {
-                VStack(alignment: .leading, spacing: 12) {
-                    HStack {
-                        Image(systemName: "star.fill")
-                            .foregroundColor(.yellow)
-                        Text("Best Ideas")
-                            .font(.headline)
+        if !bestIdeas.isEmpty {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    Image(systemName: "star.fill")
+                        .foregroundColor(.yellow)
+                    Text("Best Ideas")
+                        .font(.headline)
 
-                        Spacer()
+                    Spacer()
 
-                        Text("\(bestIdeas.count)")
+                    Text("\(bestIdeas.count)")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+
+                ForEach(bestIdeas.prefix(5), id: \.key) { item in
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(item.ideaText)
+                            .font(.subheadline)
+                            .foregroundColor(.primary)
+                            .lineLimit(2)
+
+                        HStack(spacing: 4) {
+                            Image(systemName: item.prompt.flexibleCategory.icon)
+                                .font(.caption2)
+                                .foregroundColor(item.prompt.flexibleCategory.colorValue)
+                            Text(item.prompt.formattedTitle)
+                                .font(.caption2)
+                                .foregroundColor(.secondary)
+                                .lineLimit(1)
+                        }
+                    }
+                    .padding(.vertical, 4)
+                    .padding(.horizontal, 12)
+                }
+
+                if bestIdeas.count > 5 {
+                    Button {
+                        showingBestIdeas = true
+                    } label: {
+                        Text("See all \(bestIdeas.count) best ideas")
                             .font(.caption)
-                            .foregroundColor(.secondary)
+                            .foregroundColor(.accentColor)
                     }
-
-                    ForEach(bestIdeas.prefix(5), id: \.key) { item in
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(item.ideaText)
-                                .font(.subheadline)
-                                .foregroundColor(.primary)
-                                .lineLimit(2)
-
-                            HStack(spacing: 4) {
-                                Image(systemName: item.categoryIcon)
-                                    .font(.caption2)
-                                    .foregroundColor(Color.from(name: item.categoryColor))
-                                Text(item.promptText)
-                                    .font(.caption2)
-                                    .foregroundColor(.secondary)
-                                    .lineLimit(1)
-                            }
-                        }
-                        .padding(.vertical, 4)
-                        .padding(.horizontal, 12)
-                    }
-
-                    if bestIdeas.count > 5 {
-                        NavigationLink {
-                            BestIdeasFullView()
-                        } label: {
-                            Text("See all \(bestIdeas.count) best ideas")
-                                .font(.caption)
-                                .foregroundColor(.accentColor)
-                        }
-                        .padding(.horizontal, 12)
-                    }
-                }
-                .padding()
-                .background(
-                    RoundedRectangle(cornerRadius: Theme.Radius.card)
-                        .fill(Theme.Surface.card)
-                )
-            }
-        }
-    }
-
-    private func collectBestIdeas(
-        from lists: [IdeaList],
-        starredKeys: Set<String>
-    ) -> [(key: String, ideaText: String, promptText: String, categoryIcon: String, categoryColor: String)] {
-        var results: [(key: String, ideaText: String, promptText: String, categoryIcon: String, categoryColor: String)] = []
-        for list in lists {
-            for idea in list.ideas {
-                let trimmed = idea.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !trimmed.isEmpty else { continue }
-                let key = "\(list.id.uuidString):\(trimmed)"
-                if starredKeys.contains(key) {
-                    results.append((
-                        key: key,
-                        ideaText: trimmed,
-                        promptText: list.prompt.formattedTitle,
-                        categoryIcon: list.prompt.flexibleCategory.icon,
-                        categoryColor: list.prompt.flexibleCategory.color
-                    ))
+                    .padding(.horizontal, 12)
                 }
             }
+            .padding()
+            .background(
+                RoundedRectangle(cornerRadius: Theme.Radius.card)
+                    .fill(Theme.Surface.card)
+            )
         }
-        return results
     }
 
     private var recentCategoriesSection: some View {

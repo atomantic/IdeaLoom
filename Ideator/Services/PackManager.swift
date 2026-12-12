@@ -15,27 +15,26 @@ final class PackManager {
         "impact-finance", "silly", "surreal", "tech-startup", "wellness",
     ]
 
+    // The app bundle is immutable for this process. Avoid rereading all
+    // manifests and counting every TSV row on each toggle or restore.
+    @ObservationIgnored private lazy var bundledPacks = bundledPackIds.compactMap { loadBundledPack($0) }
+
     private init() {
         loadAllPacks()
 
         // Grandfather any packs the user previously downloaded before IAP
-        let enabledPacks = UserDefaults.standard.dictionary(forKey: "enabledPacks") as? [String: Bool] ?? [:]
+        let enabledPacks = UserDefaults.app.dictionary(forKey: "enabledPacks") as? [String: Bool] ?? [:]
         let previouslyInstalled = Array(enabledPacks.keys)
         StoreManager.shared.grandfatherInstalledPacks(previouslyInstalled)
     }
 
     func loadAllPacks() {
-        let enabledPacks = UserDefaults.standard.dictionary(forKey: "enabledPacks") as? [String: Bool] ?? [:]
-        var packs: [PromptPack] = []
-
-        for packId in bundledPackIds {
-            if var pack = loadBundledPack(packId) {
-                pack.isEnabled = enabledPacks[pack.id] ?? true
-                packs.append(pack)
-            }
+        let enabledPacks = UserDefaults.app.dictionary(forKey: "enabledPacks") as? [String: Bool] ?? [:]
+        allPacks = bundledPacks.map { bundled in
+            var pack = bundled
+            pack.isEnabled = enabledPacks[pack.id] ?? true
+            return pack
         }
-
-        allPacks = packs
     }
 
     private func loadBundledPack(_ packId: String) -> PromptPack? {
@@ -76,9 +75,9 @@ final class PackManager {
         if let index = allPacks.firstIndex(where: { $0.id == packId }) {
             allPacks[index].isEnabled = enabled
 
-            var enabledPacks = UserDefaults.standard.dictionary(forKey: "enabledPacks") as? [String: Bool] ?? [:]
+            var enabledPacks = UserDefaults.app.dictionary(forKey: "enabledPacks") as? [String: Bool] ?? [:]
             enabledPacks[packId] = enabled
-            UserDefaults.standard.set(enabledPacks, forKey: "enabledPacks")
+            UserDefaults.app.set(enabledPacks, forKey: "enabledPacks")
         }
     }
 

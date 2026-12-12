@@ -126,4 +126,69 @@ final class IdeaListViewModelTests: XCTestCase {
         XCTAssertTrue(vm.isComplete)
         XCTAssertTrue(vm.currentIdeaList?.isComplete ?? false)
     }
+
+    func testDraftAtTargetStaysDraftUntilDone() throws {
+        let prompt = uniquePrompt
+        vm.startNewList(with: prompt)
+        vm.addIdea("One")
+        vm.addIdea("Two")
+        vm.addIdea("Three")
+
+        XCTAssertTrue(vm.checkIfComplete())
+        let draft = try XCTUnwrap(PersistenceManager.shared.getDraft(for: prompt))
+        XCTAssertFalse(draft.isComplete)
+    }
+
+    func testCompletionOnlyPostsOnceAndCannotRecreateDraft() {
+        let prompt = uniquePrompt
+        vm.startNewList(with: prompt)
+        vm.addIdea("One")
+        vm.addIdea("Two")
+        vm.addIdea("Three")
+
+        let completion = expectation(forNotification: .ideaListCompleted, object: nil)
+        completion.assertForOverFulfill = true
+        vm.markAsComplete()
+        vm.markAsComplete()
+        vm.saveDraft()
+        wait(for: [completion], timeout: 1)
+
+        XCTAssertFalse(vm.addIdea("Late edit"))
+        XCTAssertNil(PersistenceManager.shared.getDraft(for: prompt))
+        XCTAssertEqual(vm.ideas, ["One", "Two", "Three"])
+    }
+
+    func testEditingAfterImportPreservesImportedIdeas() throws {
+        let prompt = uniquePrompt
+        vm.startNewList(with: prompt)
+        vm.addIdea("Old")
+        let id = try XCTUnwrap(vm.currentIdeaList?.id)
+        PersistenceManager.shared.applyImportedIdeas([id: ["Changed", "New"]])
+        vm.refreshAfterImport()
+
+        XCTAssertEqual(vm.ideas, ["Changed", "New"])
+        XCTAssertEqual(vm.currentIdeaList?.ideas, vm.ideas)
+        vm.addIdea("Local")
+        XCTAssertEqual(PersistenceManager.shared.getDraft(for: prompt)?.ideas, ["Changed", "New", "Local"])
+    }
+
+    func testProgressIgnoresBlankIdeasAndStaysWithinBounds() {
+        vm.startNewList(with: uniquePrompt)
+        vm.ideas = ["One", " ", "\n"]
+        XCTAssertFalse(vm.checkIfComplete())
+        vm.markAsComplete()
+        XCTAssertFalse(vm.isComplete)
+        vm.ideas = ["One", "Two", "Three", "Four"]
+        XCTAssertEqual(vm.getProgress(), 1)
+        XCTAssertEqual(IdeaList.progress(for: [], target: 0), 0)
+        XCTAssertEqual(IdeaList.progress(for: ["One"], target: 0), 1)
+    }
+
+    func testInvalidNegativeIndicesDoNotChangeIdeas() {
+        vm.startNewList(with: uniquePrompt)
+        vm.addIdea("Original")
+        vm.removeIdea(at: -1)
+        vm.updateIdea(at: -1, with: "Replacement")
+        XCTAssertEqual(vm.ideas, ["Original"])
+    }
 }

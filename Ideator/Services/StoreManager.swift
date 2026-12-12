@@ -39,16 +39,16 @@ final class StoreManager {
         "net.shadowpuppet.ideator.pack.wellness",
     ]
 
-    nonisolated(unsafe) private var transactionListener: Task<Void, Never>?
+    @ObservationIgnored private var transactionListener: Task<Void, Never>?
 
     private init() {
         // Load grandfathered packs from UserDefaults
-        let grandfathered = UserDefaults.standard.stringArray(forKey: grandfatheredKey) ?? []
+        let grandfathered = UserDefaults.app.stringArray(forKey: grandfatheredKey) ?? []
         grandfatheredPacks = Set(grandfathered)
         purchasedPacks = grandfatheredPacks.union(freePacks)
 
         // Restore promo-unlocked packs
-        if UserDefaults.standard.bool(forKey: promoRedeemedKey) {
+        if UserDefaults.app.bool(forKey: promoRedeemedKey) {
             purchasedPacks.formUnion(allPremiumPackIds)
         }
 
@@ -170,7 +170,7 @@ final class StoreManager {
         let nonCorePacks = installedPackIds.filter { !freePacks.contains($0) }
         guard !nonCorePacks.isEmpty else { return }
 
-        UserDefaults.standard.set(nonCorePacks, forKey: grandfatheredKey)
+        UserDefaults.app.set(nonCorePacks, forKey: grandfatheredKey)
         grandfatheredPacks = Set(nonCorePacks)
         purchasedPacks.formUnion(nonCorePacks)
         logger.info("🛒 grandfathered \(nonCorePacks.count) packs: \(nonCorePacks.joined(separator: ", "))")
@@ -183,7 +183,7 @@ final class StoreManager {
 
     /// Whether all packs have been unlocked via promo code
     var isPromoUnlocked: Bool {
-        UserDefaults.standard.bool(forKey: promoRedeemedKey)
+        UserDefaults.app.bool(forKey: promoRedeemedKey)
     }
 
     // MARK: - Promo Code Redemption
@@ -211,7 +211,7 @@ final class StoreManager {
             return false
         }
 
-        UserDefaults.standard.set(true, forKey: promoRedeemedKey)
+        UserDefaults.app.set(true, forKey: promoRedeemedKey)
         purchasedPacks.formUnion(allPremiumPackIds)
         PromptService.shared.reloadPrompts()
         logger.info("🛒 promo code redeemed — all packs unlocked")
@@ -237,15 +237,32 @@ final class StoreManager {
     }
 
     func refreshPurchaseState() async {
-        // Check all current entitlements
+        let before = purchasedPacks
         for await result in Transaction.currentEntitlements {
             do {
                 let transaction = try Self.checkVerified(result)
-                purchasedPacks.insert(packId(from: transaction.productID))
+                if purchasablePackIds.contains(transaction.productID), transaction.revocationDate == nil {
+                    purchasedPacks.insert(packId(from: transaction.productID))
+                }
             } catch {
                 logger.error("🛒 failed to verify transaction: \(error.localizedDescription)")
             }
         }
+        // PromptService can finish launching before StoreKit returns its first
+        // entitlement. Refresh the active catalog when ownership changes.
+        if before != purchasedPacks { PromptService.shared.reloadPrompts() }
+    }
+
+    func applyTransactionUpdate(productID: String, revoked: Bool) {
+        guard purchasablePackIds.contains(productID) else { return }
+        let id = packId(from: productID)
+        let wasAvailable = purchasedPacks.contains(id)
+        if revoked && !isPromoUnlocked && !grandfatheredPacks.contains(id) {
+            purchasedPacks.remove(id)
+        } else {
+            purchasedPacks.insert(id)
+        }
+        if wasAvailable != purchasedPacks.contains(id) { PromptService.shared.reloadPrompts() }
     }
 
     /// Listens for transaction updates (renewals, revocations) for the app's lifetime.
@@ -257,16 +274,7 @@ final class StoreManager {
             for await result in Transaction.updates {
                 guard let self else { return }
                 guard let transaction = try? Self.checkVerified(result) else { continue }
-                let packId = self.packId(from: transaction.productID)
-
-                await MainActor.run {
-                    if transaction.revocationDate != nil {
-                        self.purchasedPacks.remove(packId)
-                    } else {
-                        self.purchasedPacks.insert(packId)
-                    }
-                }
-
+                await self.applyTransactionUpdate(productID: transaction.productID, revoked: transaction.revocationDate != nil)
                 await transaction.finish()
             }
         }

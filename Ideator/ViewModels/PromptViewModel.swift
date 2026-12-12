@@ -118,6 +118,11 @@ class PromptViewModel {
 
     private(set) var favoritePromptIds: Set<UUID> = PromptService.shared.getFavoritePromptIds()
 
+    func reloadFavorites() {
+        promptService.loadFavoritePromptIds()
+        favoritePromptIds = promptService.getFavoritePromptIds()
+    }
+
     func toggleFavorite(_ prompt: Prompt) {
         promptService.toggleFavorite(prompt)
         favoritePromptIds = promptService.getFavoritePromptIds()

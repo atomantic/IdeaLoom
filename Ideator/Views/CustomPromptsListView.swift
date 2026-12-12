@@ -58,6 +58,9 @@ struct CustomPromptsListView: View {
         .onAppear {
             loadCustomPrompts()
         }
+        .onReceive(NotificationCenter.default.publisher(for: .externalIdeasImported)) { _ in
+            loadCustomPrompts()
+        }
         .sheet(isPresented: $showingAddPrompt) {
             // We need a simple version for adding from settings
             CustomPromptAddView {
@@ -147,7 +150,7 @@ struct CustomPromptAddView: View {
         guard !trimmedText.isEmpty else { return }
         
         // Get the default list size from user settings
-        let defaultListSize = UserDefaults.standard.integer(forKey: "defaultListSize")
+        let defaultListSize = UserDefaults.app.integer(forKey: "defaultListSize")
         let suggestedCount = defaultListSize > 0 ? defaultListSize : 10
         
         let customPrompt = Prompt(

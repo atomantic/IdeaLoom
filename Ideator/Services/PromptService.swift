@@ -61,7 +61,8 @@ final class PromptService {
             packId: pack.id,
             packName: pack.name
         )
-        return TSVParser.parse(tsv: data, flexibleCategory: flexibleCategory)
+        let size = UserDefaults.app.integer(forKey: "defaultListSize")
+        return TSVParser.parse(tsv: data, flexibleCategory: flexibleCategory, suggestedCount: size > 0 ? size : 10)
     }
 
     func reloadPrompts() {
@@ -122,7 +123,7 @@ final class PromptService {
     }
     
     private func loadUsedPromptIds() {
-        guard let data = UserDefaults.standard.data(forKey: "usedPromptIds") else { return }
+        guard let data = UserDefaults.app.data(forKey: "usedPromptIds") else { return }
         do {
             usedPromptIds = try JSONDecoder().decode(Set<UUID>.self, from: data)
         } catch {
@@ -133,7 +134,7 @@ final class PromptService {
     private func saveUsedPromptIds() {
         do {
             let data = try JSONEncoder().encode(usedPromptIds)
-            UserDefaults.standard.set(data, forKey: "usedPromptIds")
+            UserDefaults.app.set(data, forKey: "usedPromptIds")
         } catch {
             logger.error("Failed to encode usedPromptIds: \(error.localizedDescription)")
         }
@@ -186,7 +187,7 @@ final class PromptService {
 
     // MARK: - Favorites
 
-    private func loadFavoritePromptIds() {
+    func loadFavoritePromptIds() {
         favoritePromptIds = PersistenceManager.shared.loadFavoritePromptIds()
     }
 
@@ -280,7 +281,7 @@ final class PromptService {
     
     private func migrateUsedPromptIdsToSlugBased() {
         let migrationKey = "SlugBasedIdMigrationCompleted"
-        if UserDefaults.standard.bool(forKey: migrationKey) {
+        if UserDefaults.app.bool(forKey: migrationKey) {
             return
         }
 
@@ -304,13 +305,13 @@ final class PromptService {
             saveUsedPromptIds()
         }
 
-        UserDefaults.standard.set(true, forKey: migrationKey)
+        UserDefaults.app.set(true, forKey: migrationKey)
     }
 
     private func migrateCompletedListsToUsedPrompts() {
         // Check if migration has already been done
         let migrationKey = "PromptUsageMigrationCompleted"
-        if UserDefaults.standard.bool(forKey: migrationKey) {
+        if UserDefaults.app.bool(forKey: migrationKey) {
             return
         }
         
@@ -333,6 +334,6 @@ final class PromptService {
         saveUsedPromptIds()
         
         // Mark migration as complete
-        UserDefaults.standard.set(true, forKey: migrationKey)
+        UserDefaults.app.set(true, forKey: migrationKey)
     }
 }

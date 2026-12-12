@@ -31,6 +31,14 @@ Idea Loom is an iOS app designed to spark creativity and help users brainstorm i
 - **Prompt Categories**: Organized prompts by theme (personal, professional, creative, etc.)
 - **Progress Tracking**: Visual feedback as users complete their lists
 
+## Library and sync
+
+Idea Loom saves drafts, completed lists, custom prompts, favorites and stars in a local SQLite library. The first launch after upgrading checks the old library and retains it as a rollback copy. See the [migration notes and benchmarks](Tools/LibraryBenchmark/README.md).
+
+In Settings → Obsidian Sync, choose a vault to mirror your lists as Markdown. If both versions change, open Review Sync Issues to compare them. Save Both puts your local ideas in a separate draft and uses the vault ideas in the original list. A vault alone cannot restore a full library on another device.
+
+[Private iCloud library sync](docs/iCloud.md) is an opt-in prototype for builds provisioned with CloudKit. Standard builds keep it disabled.
+
 ## Tech Stack
 
 - **Platform**: iOS 18.2+

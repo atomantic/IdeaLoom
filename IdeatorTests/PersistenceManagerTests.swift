@@ -2,16 +2,27 @@ import XCTest
 @testable import Ideator
 
 final class PersistenceManagerTests: XCTestCase {
+    private let suite = "PersistenceManagerTests." + UUID().uuidString
+    private var defaults: UserDefaults!
     private var manager: PersistenceManager!
+
+    private func openLibrary() -> PersistenceManager {
+        PersistenceManager(defaults: defaults, sync: ObsidianSyncManager(defaults: defaults))
+    }
 
     override func setUp() {
         super.setUp()
-        manager = PersistenceManager.shared
-        manager.clearAll()
+        defaults = UserDefaults(suiteName: suite)!
+        manager = openLibrary()
     }
 
     override func tearDown() {
-        manager.clearAll()
+        manager = nil
+        let database = LibraryStore(defaults: defaults).url
+        for suffix in ["", "-wal", "-shm"] {
+            try? FileManager.default.removeItem(atPath: database.path + suffix)
+        }
+        defaults.removePersistentDomain(forName: suite)
         super.tearDown()
     }
 
@@ -169,6 +180,216 @@ final class PersistenceManagerTests: XCTestCase {
         unexpected.isInverted = true
         manager.applyImportedIdeas([:])
         wait(for: [unexpected], timeout: 0.2)
+    }
+
+    func testCompletionDaySurvivesLocalEditsAndVaultImportsForLegacyLists() throws {
+        let date = Date(timeIntervalSince1970: 123456)
+        var list = IdeaList(prompt: makePrompt(), ideas: ["Old"], modifiedDate: date, isComplete: true)
+        let legacy = try JSONEncoder().encode([list])
+        defaults.set(legacy, forKey: "ideator_completed")
+        manager.applyImportedIdeas([list.id: ["From vault"]])
+        let imported = try XCTUnwrap(manager.loadCompleted().first)
+        XCTAssertEqual(imported.completionDate, date)
+        XCTAssertGreaterThan(imported.modifiedDate, date)
+        list.ideas = ["Edited"]
+        list.modifiedDate = Date()
+        manager.saveCompleted(list)
+        XCTAssertEqual(manager.loadCompleted().first?.completionDate, date)
+    }
+
+    // MARK: - Incremental storage and migration
+
+    func testLegacyFixtureMigratesOnceIncludingMetadataAndStableVaultID() throws {
+        // Frozen pre-completedAt payload, independent of the current encoder.
+        let raw = Data("""
+            [{
+                "id":"00000000-0000-0000-0000-000000000009",
+                "prompt":{
+                    "id":"00000000-0000-0000-0000-000000000008",
+                    "text":"Gardens", "category":"Creative", "suggestedCount":3,
+                    "flexibleCategory":{"id":"creative","name":"Creative","icon":"leaf","color":"green"}
+                },
+                "ideas":["🌱","line one\\nline two"],"createdDate":42,"modifiedDate":84,"isComplete":false
+            }]
+            """.utf8)
+        let done = makeIdeaList(isComplete: true)
+        let custom = makePrompt(text: "Plans")
+        let star = "\(done.id.uuidString):0"
+        defaults.set(raw, forKey: "ideator_drafts")
+        defaults.set(try JSONEncoder().encode([done]), forKey: "ideator_completed")
+        defaults.set(try JSONEncoder().encode([custom]), forKey: "custom_prompts")
+        defaults.set(try JSONEncoder().encode([custom.id]), forKey: "favorite_prompt_ids")
+        defaults.set(try JSONEncoder().encode([star]), forKey: "starred_idea_keys")
+
+        let snapshot = try manager.librarySnapshot()
+        let draft = try XCTUnwrap(snapshot.drafts.first)
+        XCTAssertEqual(draft.id.uuidString, "00000000-0000-0000-0000-000000000009")
+        XCTAssertEqual(draft.ideas, ["🌱", "line one\nline two"])
+        XCTAssertEqual(draft.createdDate.timeIntervalSinceReferenceDate, 42)
+        XCTAssertEqual(draft.modifiedDate.timeIntervalSinceReferenceDate, 84)
+        XCTAssertEqual(snapshot.completed.map(\.id), [done.id])
+        XCTAssertEqual(snapshot.customPrompts, [custom])
+        XCTAssertEqual(snapshot.favoritePromptIds, [custom.id])
+        XCTAssertEqual(snapshot.starredIdeaKeys, [star])
+
+        XCTAssertTrue(manager.saveCompleted(draft))
+        XCTAssertEqual(defaults.data(forKey: "ideator_drafts"), raw)
+        // Simulate a crash after SQL commit, before persisting the defaults flag.
+        defaults.removeObject(forKey: "idea_library_sqlite_v1")
+        manager = openLibrary()
+        XCTAssertTrue(manager.loadDrafts().isEmpty)
+        XCTAssertEqual(Set(manager.loadCompleted().map(\.id)), [draft.id, done.id])
+        manager.deleteCompleted(withId: draft.id)
+        XCTAssertNil(openLibrary().loadList(id: draft.id))
+        XCTAssertTrue(manager.clearAll())
+        for key in LibraryStore.Key.legacy { XCTAssertNil(defaults.object(forKey: key.rawValue)) }
+        XCTAssertTrue(try openLibrary().librarySnapshot().completed.isEmpty)
+    }
+
+    func testDamagedLegacyDataCannotBeOverwrittenAndCanBeRetried() throws {
+        let draft = makeIdeaList()
+        let raw = try JSONEncoder().encode([draft])
+        let damaged = Data("[{".utf8)
+        defaults.set(raw, forKey: "ideator_drafts")
+        defaults.set(damaged, forKey: "ideator_completed")
+        XCTAssertThrowsError(try manager.librarySnapshot())
+        XCTAssertFalse(manager.saveDraft(makeIdeaList()))
+        XCTAssertFalse(manager.clearAll())
+        XCTAssertEqual(defaults.data(forKey: "ideator_drafts"), raw)
+        XCTAssertEqual(defaults.data(forKey: "ideator_completed"), damaged)
+        defaults.set(Data("[]".utf8), forKey: "ideator_completed")
+        XCTAssertEqual(try openLibrary().librarySnapshot().drafts.map(\.id), [draft.id])
+    }
+
+    func testInterruptedLegacyCompletionRollsBackOnConflictAndDeduplicatesIdenticalRows() throws {
+        let draft = makeIdeaList()
+        var completed = draft
+        completed.isComplete = true
+        completed.ideas = ["Conflicting edit"]
+        defaults.set(try JSONEncoder().encode([draft]), forKey: "ideator_drafts")
+        defaults.set(try JSONEncoder().encode([completed]), forKey: "ideator_completed")
+        XCTAssertThrowsError(try manager.librarySnapshot())
+        completed.ideas = draft.ideas
+        defaults.set(try JSONEncoder().encode([completed]), forKey: "ideator_completed")
+        let restored = try manager.librarySnapshot()
+        XCTAssertTrue(restored.drafts.isEmpty)
+        XCTAssertEqual(restored.completed.map(\.id), [draft.id])
+    }
+
+    func testMissingDatabaseDoesNotReplayFrozenBackup() throws {
+        let draft = makeIdeaList()
+        defaults.set(try JSONEncoder().encode([draft]), forKey: "ideator_drafts")
+        XCTAssertTrue(manager.isLibraryAvailable)
+        manager.deleteDraft(withId: draft.id)
+        manager = nil
+        try FileManager.default.removeItem(at: LibraryStore(defaults: defaults).url)
+        XCTAssertThrowsError(try openLibrary().librarySnapshot())
+    }
+
+    func testTwoConnectionsInvalidateCachedReadsAndRejectStaleOrPartialCloudBatches() throws {
+        let draft = makeIdeaList()
+        XCTAssertTrue(manager.saveDraft(draft))
+        let (before, oldRevision) = try manager.versionedSnapshot()
+        XCTAssertEqual(before.drafts.count, 1)
+        XCTAssertTrue(openLibrary().saveCompleted(draft))
+        XCTAssertFalse(try manager.applyCloudChanges(upserting: [], deleting: [draft.id], customPrompts: [],
+                                                      favoritePromptIds: [], starredIdeaKeys: [], expecting: oldRevision))
+        let (after, newRevision) = try manager.versionedSnapshot()
+        XCTAssertNotEqual(oldRevision, newRevision)
+        XCTAssertTrue(after.drafts.isEmpty)
+        XCTAssertEqual(after.completed.map(\.id), [draft.id])
+
+        XCTAssertThrowsError(try manager.applyCloudChanges(upserting: [draft], deleting: [draft.id],
+                                                            customPrompts: [], favoritePromptIds: [], starredIdeaKeys: []))
+        XCTAssertEqual(manager.loadCompleted().count, 1)
+        let unexpected = expectation(forNotification: .libraryDidChange, object: nil)
+        unexpected.isInverted = true
+        XCTAssertTrue(try manager.applyCloudChanges(upserting: [draft], deleting: [], customPrompts: [draft.prompt],
+                                                     favoritePromptIds: [draft.prompt.id], starredIdeaKeys: [],
+                                                     expecting: newRevision))
+        XCTAssertTrue(manager.loadCompleted().isEmpty)
+        XCTAssertEqual(manager.loadDrafts().map(\.id), [draft.id])
+        XCTAssertEqual(openLibrary().loadFavoritePromptIds(), [draft.prompt.id])
+        wait(for: [unexpected], timeout: 0.1)
+    }
+
+    func testCloudCheckpointIsAtomicAndResetPreservesMonotonicRevision() throws {
+        let old = Data([1, 2, 3])
+        let new = Data([4, 5, 6])
+        let list = makeIdeaList()
+        let removedID = UUID()
+        try manager.saveCloudCheckpoint(old)
+        let (_, revision) = try manager.versionedSnapshot()
+        XCTAssertFalse(try manager.applyCloudChanges(upserting: [list], deleting: [], customPrompts: [],
+                                                      favoritePromptIds: [], starredIdeaKeys: [],
+                                                      expecting: revision - 1, checkpoint: new))
+        XCTAssertEqual(try openLibrary().cloudCheckpoint(), old)
+        let notification = expectation(forNotification: .externalIdeasImported, object: nil) { note in
+            note.object as? Set<UUID> == [list.id, removedID]
+        }
+        XCTAssertTrue(try manager.applyCloudChanges(upserting: [list], deleting: [removedID], customPrompts: [],
+                                                     favoritePromptIds: [], starredIdeaKeys: [],
+                                                     expecting: revision, checkpoint: new))
+        wait(for: [notification], timeout: 1)
+        XCTAssertEqual(try openLibrary().cloudCheckpoint(), new)
+        let (_, afterApply) = try manager.versionedSnapshot()
+        XCTAssertGreaterThan(afterApply, revision)
+        XCTAssertTrue(manager.clearAll())
+        XCTAssertNil(try openLibrary().cloudCheckpoint())
+        XCTAssertGreaterThan(try openLibrary().versionedSnapshot().1, afterApply)
+    }
+
+    func testWarmReadsMatchReopenedOrderAcrossTransitionsAndEdits() throws {
+        XCTAssertTrue(try manager.librarySnapshot().drafts.isEmpty)
+        let first = makeIdeaList()
+        var second = makeIdeaList()
+        XCTAssertTrue(manager.saveDraft(first))
+        XCTAssertTrue(manager.saveDraft(second))
+        second.ideas = ["Edited"]
+        XCTAssertTrue(manager.saveDraft(second))
+        XCTAssertEqual(manager.loadDrafts().last?.ideas, second.ideas)
+        XCTAssertTrue(manager.saveCompleted(second))
+        XCTAssertTrue(manager.saveCompleted(first))
+        XCTAssertFalse(manager.saveDraft(first))
+        let fresh = try openLibrary().librarySnapshot()
+        XCTAssertTrue(fresh.drafts.isEmpty)
+        XCTAssertTrue(manager.loadDrafts().isEmpty)
+        XCTAssertEqual(fresh.completed.map(\.id), [second.id, first.id])
+        XCTAssertEqual(manager.loadCompleted().map(\.id), fresh.completed.map(\.id))
+    }
+
+    func testConcurrentConnectionsPreserveIndependentEdits() throws {
+        let writers = [manager!, openLibrary(), openLibrary()]
+        let lists = (0..<30).map { makeIdeaList(promptText: "Draft \($0)") }
+        let delivered = expectation(forNotification: .libraryDidChange, object: nil) { _ in
+            Thread.isMainThread
+        }
+        delivered.expectedFulfillmentCount = lists.count
+        DispatchQueue.concurrentPerform(iterations: writers.count) { writer in
+            for index in stride(from: writer, to: lists.count, by: writers.count) {
+                XCTAssertTrue(writers[writer].saveDraft(lists[index]))
+            }
+        }
+        wait(for: [delivered], timeout: 2)
+        for reader in writers {
+            XCTAssertEqual(Set(reader.loadDrafts().map(\.id)), Set(lists.map(\.id)))
+            XCTAssertEqual(try reader.versionedSnapshot().1, Int64(lists.count))
+        }
+    }
+
+    func testKeyedReadsAndAtomicConflictCopyFailure() throws {
+        let lists = (0..<403).map { makeIdeaList(promptText: "Draft \($0)") }
+        let selected = Set(lists.dropLast().map(\.id))
+        defaults.set(try JSONEncoder().encode(lists), forKey: "ideator_drafts")
+        XCTAssertEqual(Set(manager.loadLists(ids: selected).map(\.id)), selected)
+        XCTAssertTrue(manager.loadLists(ids: []).isEmpty)
+        let draft = lists[0]
+        XCTAssertTrue(manager.applyImportedIdeas([draft.id: ["Edited"]], savingCopy: lists[1]).isEmpty)
+        XCTAssertEqual(manager.loadList(id: draft.id)?.ideas, draft.ideas)
+        let copy = makeIdeaList()
+        XCTAssertEqual(manager.applyImportedIdeas([draft.id: ["Edited"]], savingCopy: copy), [draft.id])
+        XCTAssertEqual(openLibrary().loadList(id: draft.id)?.ideas, ["Edited"])
+        XCTAssertNotNil(openLibrary().loadList(id: copy.id))
     }
 
     // MARK: - clearAll

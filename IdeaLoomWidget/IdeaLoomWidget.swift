@@ -33,22 +33,30 @@ struct IdeaLoomProvider: TimelineProvider {
     }
 
     func getTimeline(in context: Context, completion: @escaping (Timeline<IdeaLoomEntry>) -> Void) {
-        let entry = currentEntry()
-        // Refresh at midnight so the prompt and streak status update daily
-        let tomorrow = Calendar.current.startOfDay(for: Calendar.current.date(byAdding: .day, value: 1, to: Date()) ?? Date())
-        let timeline = Timeline(entries: [entry], policy: .after(tomorrow))
-        completion(timeline)
+        let snapshot = WidgetDataStore.load()
+        let now = Date()
+        let calendar = Calendar.current
+        let today = calendar.startOfDay(for: now)
+        var entries = [currentEntry(at: now, snapshot: snapshot)]
+        // Precompute midnight transitions so they don't depend on an app launch.
+        for offset in 1...WidgetDataStore.scheduleDays {
+            if let day = calendar.date(byAdding: .day, value: offset, to: today) {
+                entries.append(currentEntry(at: day, snapshot: snapshot))
+            }
+        }
+        completion(Timeline(entries: entries, policy: .atEnd))
     }
 
-    private func currentEntry() -> IdeaLoomEntry {
-        IdeaLoomEntry(
-            date: Date(),
-            streak: WidgetDataStore.readStreak(),
-            completedToday: WidgetDataStore.readCompletedToday(),
-            totalCompleted: WidgetDataStore.readTotalCompleted(),
-            promptText: WidgetDataStore.readPromptText(),
-            promptCategory: WidgetDataStore.readPromptCategory(),
-            promptCategoryIcon: WidgetDataStore.readPromptCategoryIcon()
+    private func currentEntry(at date: Date = Date(), snapshot: WidgetDataStore? = WidgetDataStore.load()) -> IdeaLoomEntry {
+        let prompt = snapshot?.prompt(on: date)
+        return IdeaLoomEntry(
+            date: date,
+            streak: snapshot?.streak(on: date) ?? 0,
+            completedToday: snapshot?.completed(on: date) ?? false,
+            totalCompleted: snapshot?.total ?? 0,
+            promptText: prompt?.text,
+            promptCategory: prompt?.category,
+            promptCategoryIcon: prompt?.icon
         )
     }
 }
@@ -203,7 +211,7 @@ struct MediumWidgetView: View {
                 }
 
                 if let prompt = entry.promptText {
-                    Text("10 \(prompt)")
+                    Text(prompt)
                         .font(.subheadline)
                         .fontWeight(.semibold)
                         .lineLimit(3)

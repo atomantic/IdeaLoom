@@ -32,6 +32,13 @@ struct SettingsView: View {
                     } label: {
                         settingsRow(icon: "folder.fill.badge.gearshape", color: .purple, title: "Obsidian Sync")
                     }
+                    .accessibilityIdentifier("settings.obsidian")
+
+                    NavigationLink {
+                        CloudSettingsView()
+                    } label: {
+                        settingsRow(icon: "icloud.fill", color: .blue, title: "iCloud Library")
+                    }
 
                     NavigationLink {
                         DataSettingsView(promptViewModel: promptViewModel, onShowOnboarding: onShowOnboarding)
@@ -93,6 +100,7 @@ struct GeneralSettingsView: View {
                     Text("15 ideas").tag(15)
                     Text("20 ideas").tag(20)
                 }
+                .onChange(of: defaultListSize) { PromptService.shared.reloadPrompts() }
 
                 Toggle("Daily Prompt Notifications", isOn: $enableNotifications)
                     .onChange(of: enableNotifications) { _, newValue in
@@ -125,13 +133,13 @@ struct GeneralSettingsView: View {
     }
 
     private func requestNotificationPermission() {
-        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .badge, .sound]) { granted, _ in
-            if granted {
+        Task { @MainActor in
+            let granted = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .badge, .sound])
+            guard enableNotifications else { return }
+            if granted == true {
                 scheduleDailyNotification()
             } else {
-                DispatchQueue.main.async {
-                    enableNotifications = false
-                }
+                enableNotifications = false
             }
         }
     }
@@ -254,11 +262,20 @@ struct PromptsSettingsView: View {
 
 struct SyncSettingsView: View {
     @AppStorage("obsidian_sync_enabled") private var obsidianSyncEnabled = false
+    @AppStorage("obsidian_sync_warning") private var syncWarning: String?
     @State private var showFolderPicker = false
-    @State private var obsidianFolderName: String? = ObsidianSyncManager.shared.folderDisplayName
+    @State private var obsidianFolderName: String?
     @State private var syncResultMessage: String?
     @State private var showDisableConfirmation = false
-    @State private var isRestoringToggle = false
+    @State private var isSyncing = false
+
+    private func syncAll() {
+        isSyncing = true
+        ObsidianSyncManager.shared.syncAll { result in
+            isSyncing = false
+            syncResultMessage = result.message
+        }
+    }
 
     // Hint the file picker to open in iCloud Drive, where most Obsidian
     // vaults live. The document picker runs in a separate process and can
@@ -270,25 +287,28 @@ struct SyncSettingsView: View {
     var body: some View {
         Form {
             Section {
-                Toggle("Sync to Obsidian Vault", isOn: $obsidianSyncEnabled)
-                    .onChange(of: obsidianSyncEnabled) { oldValue, newValue in
-                        if isRestoringToggle {
-                            isRestoringToggle = false
-                            return
-                        }
-                        // Disabling with a folder bookmarked — confirm intent first
-                        // so users understand their existing vault files aren't touched.
-                        if oldValue && !newValue && ObsidianSyncManager.shared.hasFolder {
+                Toggle("Sync to Obsidian Vault", isOn: Binding(
+                    get: { obsidianSyncEnabled },
+                    set: { enabled in
+                        if !enabled {
                             showDisableConfirmation = true
-                            return
-                        }
-                        ObsidianSyncManager.shared.isEnabled = newValue
-                        if newValue && !ObsidianSyncManager.shared.hasFolder {
+                        } else if obsidianFolderName == nil {
                             showFolderPicker = true
+                        } else {
+                            obsidianSyncEnabled = true
+                            syncAll()
                         }
                     }
+                ))
+                .accessibilityIdentifier("sync.toggle")
 
                 if obsidianSyncEnabled {
+                    ObsidianConflictSection()
+                    if let syncWarning {
+                        Label(syncWarning, systemImage: "exclamationmark.triangle")
+                            .accessibilityIdentifier("sync.warning")
+                            .font(.footnote)
+                    }
                     if let name = obsidianFolderName {
                         HStack {
                             Image(systemName: "folder.fill")
@@ -302,19 +322,14 @@ struct SyncSettingsView: View {
                             .font(.caption)
                         }
 
-                        Button {
-                            ObsidianSyncManager.shared.syncAll { count in
-                                syncResultMessage = count == 0
-                                    ? "No idea lists to sync yet. Create some drafts or completed lists first."
-                                    : "Synced \(count) idea list\(count == 1 ? "" : "s") to your vault."
-                            }
-                        } label: {
+                        Button(action: syncAll) {
                             HStack {
                                 Image(systemName: "arrow.triangle.2.circlepath")
                                     .foregroundColor(.blue)
-                                Text("Sync All Now")
+                                Text(isSyncing ? "Syncing…" : "Sync All Now")
                             }
                         }
+                        .accessibilityIdentifier("sync.now")
                     } else {
                         Button("Select Vault Folder") {
                             showFolderPicker = true
@@ -323,7 +338,7 @@ struct SyncSettingsView: View {
                 }
             } footer: {
                 if obsidianSyncEnabled {
-                    Text("Drafts and completed lists are saved as Markdown files in an \"Idea Loom\" subfolder with YAML frontmatter and tags for Dataview queries. Edits made in Obsidian are imported back when you next open the app.")
+                    Text("Drafts and completed lists are saved as Markdown files in an \"Idea Loom\" subfolder with YAML frontmatter and tags for Dataview queries. Edit the numbered ideas in Obsidian to update lists already on this device. New lists on other devices are not imported.")
                 } else if let name = obsidianFolderName {
                     Text("Your idea lists live on this device. Existing files at \(name)/Idea Loom are untouched — turn sync back on to resume mirroring.")
                 } else {
@@ -331,18 +346,25 @@ struct SyncSettingsView: View {
                 }
             }
         }
+        .disabled(isSyncing)
+        .onAppear {
+            ObsidianSyncManager.shared.folderDisplayName { obsidianFolderName = $0 }
+        }
         .navigationTitle("Obsidian Sync")
         .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $showFolderPicker) {
-            FolderPicker(startDirectory: iCloudDriveHint) { url in
-                if let url, ObsidianSyncManager.shared.saveBookmark(for: url) {
+            vaultPicker { url in
+                guard let url else { return }
+                isSyncing = true
+                ObsidianSyncManager.shared.saveBookmark(for: url) { saved in
+                    guard saved else {
+                        isSyncing = false
+                        syncResultMessage = "Can’t access this folder. Select a writable vault folder and try again."
+                        return
+                    }
                     obsidianFolderName = url.lastPathComponent
                     obsidianSyncEnabled = true
-                    ObsidianSyncManager.shared.isEnabled = true
-                    ObsidianSyncManager.shared.syncAll()
-                } else if !ObsidianSyncManager.shared.hasFolder {
-                    obsidianSyncEnabled = false
-                    ObsidianSyncManager.shared.isEnabled = false
+                    syncAll()
                 }
             }
             .ignoresSafeArea()
@@ -360,24 +382,44 @@ struct SyncSettingsView: View {
             Text(message)
         }
         .alert("Turn off Obsidian Sync?", isPresented: $showDisableConfirmation) {
-            Button("Cancel", role: .cancel) {
-                isRestoringToggle = true
-                obsidianSyncEnabled = true
-            }
-            Button("Turn Off") {
-                ObsidianSyncManager.shared.isEnabled = false
-            }
-            Button("Turn Off & Delete Vault Files", role: .destructive) {
-                ObsidianSyncManager.shared.deleteAllVaultFiles()
-                ObsidianSyncManager.shared.isEnabled = false
+            Button("Cancel", role: .cancel) {}
+            Button("Turn Off") { obsidianSyncEnabled = false }
+                .accessibilityIdentifier("sync.disable")
+            Button("Turn Off & Delete Mirrored Files", role: .destructive) {
+                obsidianSyncEnabled = false
+                isSyncing = true
+                ObsidianSyncManager.shared.deleteAllVaultFiles { failures in
+                    isSyncing = false
+                    if failures > 0 {
+                        syncResultMessage = "Some files changed or couldn’t be removed. Check the Idea Loom folder in your vault."
+                    }
+                }
             }
         } message: {
             if let name = obsidianFolderName {
-                Text("Your idea lists will remain on this device. Existing Markdown files at \(name)/Idea Loom will stay where they are unless you choose to delete them.")
+                Text("Your idea lists will remain on this device. Deleting mirrors removes only tracked, unchanged files at \(name)/Idea Loom. Other notes stay in the vault.")
             } else {
                 Text("Your idea lists will remain on this device. New lists will stop being mirrored to your vault.")
             }
         }
+    }
+
+    @ViewBuilder
+    private func vaultPicker(onPick: @escaping (URL?) -> Void) -> some View {
+        #if DEBUG && targetEnvironment(simulator)
+        if AppEnvironment.uiTestID != nil {
+            // Exercise the same cancellation callback without a system Files account.
+            Button("Cancel") {
+                showFolderPicker = false
+                onPick(nil)
+            }
+            .accessibilityIdentifier("sync.cancelPicker")
+        } else {
+            FolderPicker(startDirectory: iCloudDriveHint, onPick: onPick)
+        }
+        #else
+        FolderPicker(startDirectory: iCloudDriveHint, onPick: onPick)
+        #endif
     }
 }
 
@@ -482,22 +524,24 @@ struct DataSettingsView: View {
                 resetAllData()
             }
         } message: {
-            Text("This will delete all drafts, completed lists, and downloaded prompt packs. The Core pack will be reinstalled fresh. The app will show the introduction again on next launch. This action cannot be undone.")
+            Text("This will delete local lists, custom prompts, favorites and streaks, and reset pack preferences. iCloud sync will turn off. Your iCloud library, purchases and Obsidian files will be kept. The app will show the introduction again on next launch. This action cannot be undone.")
         }
     }
 
     private func resetAllData() {
-        PersistenceManager.shared.clearAll()
+        CloudSync.shared.setEnabled(false)
+        guard PersistenceManager.shared.clearAll() else { return }
         promptViewModel.resetUsedPrompts()
-        UserDefaults.standard.removeObject(forKey: "enabledPacks")
+        promptViewModel.reloadFavorites()
+        UserDefaults.app.removeObject(forKey: "enabledPacks")
         PromptService.shared.reloadPrompts()
         StreakManager.shared.resetAllStats()
 
-        UserDefaults.standard.set(false, forKey: "hasCompletedOnboarding")
+        UserDefaults.app.set(false, forKey: "hasCompletedOnboarding")
 
-        UserDefaults.standard.set(false, forKey: "enableNotifications")
-        UserDefaults.standard.removeObject(forKey: "notificationHour")
-        UserDefaults.standard.removeObject(forKey: "notificationMinute")
+        UserDefaults.app.set(false, forKey: "enableNotifications")
+        UserDefaults.app.removeObject(forKey: "notificationHour")
+        UserDefaults.app.removeObject(forKey: "notificationMinute")
 
         UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: ["daily-prompt"])
 
