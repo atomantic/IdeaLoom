@@ -7,6 +7,7 @@ struct IdeaListDetailView: View {
     @State private var lastSavedList: IdeaList
     @State private var showingShareSheet = false
     @State private var isEditing = false
+    @State private var listUnavailable = false
     @State private var hasImportedChanges = false
     @State private var confirmOverwrite = false
     @State private var editMode: EditMode = .inactive
@@ -77,9 +78,15 @@ struct IdeaListDetailView: View {
             }
         }
         .interactiveDismissDisabled(hasChanges)
-        .onReceive(NotificationCenter.default.publisher(for: .externalIdeasImported)) { _ in
-            guard let updated = PersistenceManager.shared.loadCompleted().first(where: { $0.id == editableList.id }),
-                  updated.ideas != lastSavedList.ideas else { return }
+        .onReceive(NotificationCenter.default.publisher(for: .externalIdeasImported)) { event in
+            starredKeys = PersistenceManager.shared.loadStarredIdeaKeys()
+            guard let updated = PersistenceManager.shared.loadList(id: editableList.id), updated.isComplete else {
+                if let affected = event.object as? Set<UUID>, affected.contains(editableList.id) {
+                    if hasChanges { listUnavailable = true } else { dismiss() }
+                }
+                return
+            }
+            guard updated.ideas != lastSavedList.ideas else { return }
             let preserveEdits = isEditing && hasChanges && editableList.ideas != updated.ideas
             lastSavedList = updated
             hasImportedChanges = preserveEdits
@@ -88,12 +95,21 @@ struct IdeaListDetailView: View {
                 ideaIdentifiers = updated.ideas.map { _ in UUID() }
             }
         }
-        .alert("Replace changes from Obsidian?", isPresented: $confirmOverwrite) {
+        .alert("This list was removed", isPresented: $listUnavailable) {
+            Button("Save Edits as Draft") {
+                let draft = IdeaList(prompt: editableList.prompt, ideas: editableList.ideas)
+                if PersistenceManager.shared.saveDraft(draft) { dismiss() }
+            }
+            Button("Discard Edits", role: .destructive) { dismiss() }
+        } message: {
+            Text("You can keep your edits as a new draft without restoring the original list.")
+        }
+        .alert("Replace synced changes?", isPresented: $confirmOverwrite) {
             Button("Keep Editing", role: .cancel) {}
-            Button("Use Obsidian Version") { cancelEditing() }
+            Button("Use Synced Version") { cancelEditing() }
             Button("Replace with My Edits", role: .destructive) { saveChanges() }
         } message: {
-            Text("This list changed in Obsidian while you were editing. Saving your edits will replace the imported version.")
+            Text("This list changed during sync while you were editing. Saving your edits will replace the imported version.")
         }
         .onChange(of: isEditing) { _, editing in
             withAnimation {
@@ -269,16 +285,19 @@ struct IdeaListDetailView: View {
     }
 
     private func saveChanges() {
-        hasImportedChanges = false
+        guard PersistenceManager.shared.loadList(id: editableList.id)?.isComplete == true else {
+            listUnavailable = true
+            return
+        }
         var updatedList = editableList
         updatedList.ideas = updatedList.ideas.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
         updatedList.modifiedDate = Date()
         updatedList.isComplete = true
 
+        guard PersistenceManager.shared.saveCompleted(updatedList) else { return }
+        hasImportedChanges = false
         editableList = updatedList
         lastSavedList = updatedList
-
-        PersistenceManager.shared.saveCompleted(updatedList)
         onUpdate(updatedList)
 
         isEditing = false

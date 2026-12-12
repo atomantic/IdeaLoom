@@ -10,6 +10,7 @@ struct IdeaInputView: View {
     @State private var showingExportSheet = false
     @State private var inlineEdit: (index: Int, original: String, text: String)?
     @State private var interruptedEdit: String?
+    @State private var draftUnavailable = false
     @State private var showingSkipAlert = false
     @State private var currentHelpTip = "Enter an idea..."
     @State private var helpTimerActive = false
@@ -134,7 +135,7 @@ struct IdeaInputView: View {
                     Menu {
                         Button {
                             guard finishInlineEdit() else { return }
-                            viewModel.saveDraft()
+                            guard viewModel.saveDraft() else { return }
                             dismiss()
                         } label: {
                             Label("Save Draft", systemImage: "doc.badge.plus")
@@ -186,7 +187,15 @@ struct IdeaInputView: View {
                 .interactiveDismissDisabled()
             }
         }
-        .onReceive(NotificationCenter.default.publisher(for: .externalIdeasImported)) { _ in
+        .onReceive(NotificationCenter.default.publisher(for: .externalIdeasImported)) { event in
+            if let affected = event.object as? Set<UUID>, let list = viewModel.currentIdeaList,
+               affected.contains(list.id), !viewModel.isComplete,
+               PersistenceManager.shared.loadList(id: list.id)?.isComplete != false {
+                // Detach from the old identifier before the next autosave.
+                viewModel.resumeDraft(IdeaList(prompt: list.prompt, ideas: viewModel.ideas))
+                draftUnavailable = true
+                return
+            }
             viewModel.refreshAfterImport()
             // An imported deletion or reorder can replace the row under the text field.
             if let edit = inlineEdit,
@@ -198,7 +207,13 @@ struct IdeaInputView: View {
                 }
             }
         }
-        .alert("This idea changed in Obsidian", isPresented: Binding(
+        .alert("Draft closed on another device", isPresented: $draftUnavailable) {
+            Button("Continue as New Draft") {}
+            Button("Close", role: .destructive) { dismiss() }
+        } message: {
+            Text("The original was completed or deleted. You can keep editing a separate copy here.")
+        }
+        .alert("This idea changed during sync", isPresented: Binding(
             get: { interruptedEdit != nil },
             set: { if !$0 { interruptedEdit = nil } }
         ), presenting: interruptedEdit) { text in

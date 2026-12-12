@@ -24,8 +24,7 @@ class IdeaListViewModel {
 
     func refreshAfterImport() {
         guard let current = currentIdeaList else { return }
-        let lists = isComplete ? persistenceManager.loadCompleted() : persistenceManager.loadDrafts()
-        guard let updated = lists.first(where: { $0.id == current.id }), updated.ideas != ideas else { return }
+        guard let updated = persistenceManager.loadList(id: current.id), updated.isComplete == isComplete else { return }
         currentIdeaList = updated
         ideas = updated.ideas
     }
@@ -69,14 +68,16 @@ class IdeaListViewModel {
         }
     }
     
-    func saveDraft() {
-        guard !isComplete, var ideaList = currentIdeaList else { return }
+    @discardableResult
+    func saveDraft() -> Bool {
+        guard !isComplete, var ideaList = currentIdeaList else { return false }
         ideaList.ideas = ideas
         ideaList.modifiedDate = Date()
         // Reaching the target only enables Done. Until then the vault mirrors a draft.
         ideaList.isComplete = false
+        guard persistenceManager.saveDraft(ideaList) else { return false }
         currentIdeaList = ideaList
-        persistenceManager.saveDraft(ideaList)
+        return true
     }
     
     func checkIfComplete() -> Bool {
@@ -89,8 +90,8 @@ class IdeaListViewModel {
         // Ensure completion timestamp captured
         ideaList.modifiedDate = Date()
         ideaList.ideas = ideas
+        guard persistenceManager.saveCompleted(ideaList) else { return }
         currentIdeaList = ideaList
-        persistenceManager.saveCompleted(ideaList)
         isComplete = true
         
         // Post notification for streak tracking

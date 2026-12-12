@@ -58,6 +58,9 @@ struct CustomPromptsListView: View {
         .onAppear {
             loadCustomPrompts()
         }
+        .onReceive(NotificationCenter.default.publisher(for: .externalIdeasImported)) { _ in
+            loadCustomPrompts()
+        }
         .sheet(isPresented: $showingAddPrompt) {
             // We need a simple version for adding from settings
             CustomPromptAddView {
