@@ -139,6 +139,16 @@ final class IdeatorUITests: XCTestCase {
 
     func testLaunchPerformance() {
         let app = XCUIApplication.isolated()
-        measure(metrics: [XCTApplicationLaunchMetric()]) { app.launch() }
+        // Launch signposts can be missing on a busy simulator. Time every
+        // launch through the first usable Home control, excluding teardown.
+        let options = XCTMeasureOptions()
+        options.iterationCount = 5
+        options.invocationOptions = [.manuallyStart]
+        measure(metrics: [XCTClockMetric()], options: options) {
+            app.terminate()
+            startMeasuring()
+            app.launch()
+            XCTAssertTrue(app.buttons["home.dailyPrompt"].waitForExistence(timeout: 30))
+        }
     }
 }
