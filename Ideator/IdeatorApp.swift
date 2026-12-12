@@ -42,9 +42,17 @@ private struct LibraryRoot: View {
             } else {
                 ProgressView("Opening your library…")
                     .task {
-                        // Migrate and warm both list caches before the first synchronous UI read.
+                        // Verify upgrades off the main thread and defer full reads until needed.
                         let loaded = await Task.detached(priority: .userInitiated) {
-                            (try? PersistenceManager.shared.librarySnapshot()) != nil
+                            do {
+                                #if DEBUG
+                                try AppEnvironment.seedLaunchFixture()
+                                #endif
+                                try PersistenceManager.shared.prepareForLaunch()
+                                return true
+                            } catch {
+                                return false
+                            }
                         }.value
                         ready = loaded
                         failed = !loaded

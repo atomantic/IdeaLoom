@@ -490,7 +490,7 @@ struct DataSettingsView: View {
                 HStack {
                     VStack(alignment: .leading) {
                         Text("Drafts")
-                        Text("\(PersistenceManager.shared.loadDrafts().count) saved")
+                        Text("\(PersistenceManager.shared.listCount(completed: false)) saved")
                             .font(.caption)
                             .foregroundColor(.secondary)
                     }
@@ -501,7 +501,7 @@ struct DataSettingsView: View {
                 HStack {
                     VStack(alignment: .leading) {
                         Text("Completed Lists")
-                        Text("\(PersistenceManager.shared.loadCompleted().count) saved")
+                        Text("\(PersistenceManager.shared.listCount(completed: true)) saved")
                             .font(.caption)
                             .foregroundColor(.secondary)
                     }

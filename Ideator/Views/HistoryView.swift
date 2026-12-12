@@ -2,6 +2,8 @@ import SwiftUI
 
 struct HistoryView: View {
     let promptViewModel: PromptViewModel
+    @State private var refreshID = 0
+    @State private var loaded = false
     @State private var completedLists: [IdeaList] = []
     @State private var selectedList: IdeaList?
     @State private var searchText = ""
@@ -35,7 +37,9 @@ struct HistoryView: View {
     var body: some View {
         NavigationStack {
             Group {
-                if completedLists.isEmpty {
+                if !loaded {
+                    ProgressView("Loading History…")
+                } else if completedLists.isEmpty {
                     emptyStateView
                 } else {
                     VStack(spacing: 0) {
@@ -152,8 +156,13 @@ struct HistoryView: View {
                     }
                 }
             }
-            .onAppear {
-                loadHistory()
+            .task(id: refreshID) {
+                let result = await Task.detached(priority: .userInitiated) {
+                    PersistenceManager.shared.loadCompleted().sorted { $0.completionDate > $1.completionDate }
+                }.value
+                guard !Task.isCancelled else { return }
+                completedLists = result
+                loaded = true
             }
             // Vault edits are imported in the background, so refresh when they land
             .onReceive(NotificationCenter.default.publisher(for: .externalIdeasImported)) { _ in
@@ -215,10 +224,9 @@ struct HistoryView: View {
     
     
     private func loadHistory() {
-        completedLists = PersistenceManager.shared.loadCompleted()
-            .sorted { $0.completionDate > $1.completionDate }
+        refreshID += 1
     }
-    
+
     private func deleteLists(at offsets: IndexSet) {
         for index in offsets {
             PersistenceManager.shared.deleteCompleted(withId: filteredLists[index].id)

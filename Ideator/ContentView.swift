@@ -122,7 +122,7 @@ struct ContentView: View {
     }
 
     private func updateDraftCount() {
-        draftCount = PersistenceManager.shared.loadDrafts().count
+        draftCount = PersistenceManager.shared.listCount(completed: false)
     }
 }
 

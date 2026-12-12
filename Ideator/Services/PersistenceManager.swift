@@ -20,6 +20,32 @@ final class PersistenceManager {
         (try? store.transaction { _ in true }) ?? false
     }
 
+    /// The initial defaults migration still verifies all rows. Later launches
+    /// need only the metadata and the two legacy one-time history migrations.
+    func prepareForLaunch() throws {
+        try store.transaction { rows in
+            _ = try rows.metadata(.prompts) as [Prompt]?
+            _ = try rows.metadata(.favorites) as Set<UUID>?
+            _ = try rows.metadata(.stars) as Set<String>?
+            if !defaults.bool(forKey: "PromptUsageMigrationCompleted") || !defaults.bool(forKey: "streak_migration_v1_done") {
+                _ = try rows.lists(completed: true)
+            }
+        }
+    }
+
+    func listCount(completed: Bool) -> Int {
+        perform { try store.transaction { try $0.count(completed: completed) } } ?? 0
+    }
+
+    func homeHistory(promptID: UUID?) -> (lists: [IdeaList], stars: Set<String>) {
+        perform {
+            try store.transaction { rows in
+                let stars: Set<String> = try rows.metadata(.stars) ?? []
+                return (try rows.homeLists(promptID: promptID, stars: stars), stars)
+            }
+        } ?? ([], [])
+    }
+
     func librarySnapshot() throws -> LibrarySnapshot {
         try store.transaction { try $0.snapshot() }
     }

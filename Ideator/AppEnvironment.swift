@@ -1,16 +1,36 @@
 import Foundation
 
-/// Only debug simulator launches can select an isolated UI test library.
+/// Only debug launches can select an isolated UI test library.
 /// Reusing the UUID intentionally reopens the same library after relaunch.
 enum AppEnvironment {
     static let uiTestID: UUID? = {
-        #if DEBUG && targetEnvironment(simulator)
+        #if DEBUG
         if let id = ProcessInfo.processInfo.environment["IDEALOOM_UI_TEST_ID"] {
             return UUID(uuidString: id)
         }
         #endif
         return nil
     }()
+
+    #if DEBUG
+    /// Seed only the disposable suite, before any timed launches. This also
+    /// lets a signed UI test run on a device without touching its real library.
+    static func seedLaunchFixture() throws {
+        guard uiTestID != nil, UserDefaults.app !== UserDefaults.standard,
+              let size = ProcessInfo.processInfo.environment["IDEALOOM_FIXTURE_SIZE"].flatMap(Int.init),
+              [100, 1000, 10000].contains(size) else { return }
+        let prompts = (0..<100).map { Prompt(text: "Topic \($0)", category: .creative) }
+        let lists = (0..<size).map { index in
+            let complete = index >= size / 2
+            let date = Date(timeIntervalSince1970: Double(1_700_000_000 + index))
+            return IdeaList(prompt: prompts[index % prompts.count],
+                            ideas: (1...(complete ? 10 : 4)).map { "Fixture \(index) idea \($0)" },
+                            createdDate: date, modifiedDate: date, isComplete: complete)
+        }
+        try PersistenceManager.shared.applyCloudChanges(upserting: lists, deleting: [],
+                                                       customPrompts: [], favoritePromptIds: [], starredIdeaKeys: [])
+    }
+    #endif
 
     static let testVault: URL? = {
         #if DEBUG && targetEnvironment(simulator)

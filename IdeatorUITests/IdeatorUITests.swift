@@ -139,6 +139,16 @@ final class IdeatorUITests: XCTestCase {
 
     func testLaunchPerformance() {
         let app = XCUIApplication.isolated()
+        if let raw = ProcessInfo.processInfo.environment["IDEALOOM_LAUNCH_SIZE"], let size = Int(raw) {
+            XCTAssertTrue([100, 1000, 10000].contains(size))
+            app.launchEnvironment["IDEALOOM_FIXTURE_SIZE"] = raw
+            app.launch()
+            let drafts = tab("Drafts", in: app)
+            XCTAssertTrue(drafts.waitForExistence(timeout: 60))
+            XCTAssertEqual((drafts.value as? String)?.filter(\.isNumber), String(size / 2))
+            app.launchEnvironment.removeValue(forKey: "IDEALOOM_FIXTURE_SIZE")
+            print("Prepared \(size) lists for launch measurement")
+        }
         // Launch signposts can be missing on a busy simulator. Time every
         // launch through the first usable Home control, excluding teardown.
         let options = XCTMeasureOptions()

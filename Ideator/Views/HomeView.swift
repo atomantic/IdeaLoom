@@ -430,15 +430,15 @@ struct HomeView: View {
 
     private func loadHistory() {
         let persistence = PersistenceManager.shared
-        let completed = persistence.loadCompleted()
         let calendar = Calendar.current
         historyDay = calendar.startOfDay(for: Date())
         let prompt = promptViewModel.getDailyPrompt()
         dailyPrompt = prompt
-        dailyPromptCompleted = completed.contains { list in
+        let home = persistence.homeHistory(promptID: prompt?.id)
+        dailyPromptCompleted = home.lists.contains { list in
             list.isComplete && list.prompt.id == prompt?.id && calendar.isDateInToday(list.completionDate)
         }
-        bestIdeas = BestIdea.collect(from: completed, starredKeys: persistence.loadStarredIdeaKeys())
+        bestIdeas = BestIdea.collect(from: home.lists, starredKeys: home.stars)
     }
 
     private var seasonalInspirationSection: some View {

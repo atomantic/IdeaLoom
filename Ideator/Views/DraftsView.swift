@@ -4,13 +4,17 @@ struct DraftsView: View {
     let ideaListViewModel: IdeaListViewModel
     let promptViewModel: PromptViewModel
     @Binding var isEditingDraft: Bool
+    @State private var refreshID = 0
+    @State private var loaded = false
     @State private var drafts: [IdeaList] = []
     @State private var selectedDraft: IdeaList?
     
     var body: some View {
         NavigationStack {
             Group {
-                if drafts.isEmpty {
+                if !loaded {
+                    ProgressView("Loading Drafts…")
+                } else if drafts.isEmpty {
                     emptyStateView
                 } else {
                     draftsList
@@ -18,8 +22,13 @@ struct DraftsView: View {
             }
             .navigationTitle("Drafts")
             .navigationBarTitleDisplayMode(.inline)
-            .onAppear {
-                loadDrafts()
+            .task(id: refreshID) {
+                let result = await Task.detached(priority: .userInitiated) {
+                    PersistenceManager.shared.loadDrafts().sorted { $0.modifiedDate > $1.modifiedDate }
+                }.value
+                guard !Task.isCancelled else { return }
+                drafts = result
+                loaded = true
             }
             // Vault edits are imported in the background, so refresh when they land
             .onReceive(NotificationCenter.default.publisher(for: .externalIdeasImported)) { _ in
@@ -69,15 +78,14 @@ struct DraftsView: View {
     }
     
     private func loadDrafts() {
-        drafts = PersistenceManager.shared.loadDrafts()
-            .sorted { $0.modifiedDate > $1.modifiedDate }
+        refreshID += 1
     }
-    
+
     private func deleteDrafts(at offsets: IndexSet) {
         for index in offsets {
             PersistenceManager.shared.deleteDraft(withId: drafts[index].id)
         }
-        drafts.remove(atOffsets: offsets)
+        loadDrafts()
     }
 }
 
