@@ -48,3 +48,11 @@ Measured on the same iPhone Air simulator running iOS 26.5 on December 11, 2026.
 Run `DESTINATION='platform=iOS Simulator,id=<UDID>' Tools/LibraryBenchmark/launch.sh` on a simulator or `DESTINATION='platform=iOS,id=<UDID>' Tools/LibraryBenchmark/launch.sh` on a dedicated test phone with a matching development profile. The latter installs a signed Debug build. Each size uses its own disposable library. A setup launch seeds the rows, verifies the draft badge and finishes one-time migrations. Five timed process launches wait for the daily prompt on Home. The clock includes XCTest automation overhead. This procedure does not erase the device or flush the OS file cache.
 
 On a test phone, repeat the run with Instruments Time Profiler and Allocations attached separately. Compare the first migration, connection setup, row decoding and Home rendering before setting a device budget. Include a warm return to History and repeat the small-library add benchmark. Hardware timings remain outstanding.
+
+The iPhone Air simulator on iOS 26.5 produced these end-to-end timings for the optimized app on December 11, 2026. With five samples, nearest-rank p95 is the slowest observation. The busy host and XCTest startup cost dominate these values. Use the paired storage benchmark above to evaluate the query change.
+
+| Lists | Median to Home (s) | p95 to Home (s) |
+|---:|---:|---:|
+| 100 | 6.080 | 7.186 |
+| 1,000 | 5.678 | 6.074 |
+| 10,000 | 5.653 | 6.077 |

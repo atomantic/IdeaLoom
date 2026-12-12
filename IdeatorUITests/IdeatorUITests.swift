@@ -101,9 +101,17 @@ final class IdeatorUITests: XCTestCase {
     }
 
     private func openSyncSettings(in app: XCUIApplication) -> XCUIElement {
+        // The launch configuration tests can leave the device in landscape.
+        XCUIDevice.shared.orientation = .portrait
         app.launch()
-        tap(tab("Settings", in: app))
-        tap(app.buttons["settings.obsidian"])
+        let settings = tab("Settings", in: app)
+        XCTAssertTrue(settings.wait(for: \.isHittable, toEqual: true, timeout: 30))
+        settings.tap()
+        XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 30))
+        let match = NSPredicate(format: "identifier == %@ OR label == %@", "settings.obsidian", "Obsidian Sync")
+        let row = app.buttons.matching(match).firstMatch
+        XCTAssertTrue(row.wait(for: \.isHittable, toEqual: true, timeout: 30))
+        row.tap()
         let toggle = app.switches["sync.toggle"]
         XCTAssertTrue(toggle.waitForExistence(timeout: 15))
         // SwiftUI exposes the whole form row as a switch on some iOS versions.
