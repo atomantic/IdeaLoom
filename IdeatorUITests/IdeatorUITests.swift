@@ -147,10 +147,18 @@ final class IdeatorUITests: XCTestCase {
         let app = XCUIApplication.isolated(blockedVault: true)
         let toggle = openSyncSettings(in: app)
         tap(app.buttons["sync.now"])
-        tap(app.alerts.buttons.firstMatch)
+        let result = app.alerts.firstMatch
+        tapWhenHittable(result.buttons["OK"])
+        // The warning is visible behind the result alert before dismissal finishes.
+        XCTAssertTrue(result.waitForNonExistence(timeout: 20))
         XCTAssertTrue(app.descendants(matching: .any)["sync.warning"].waitForExistence(timeout: 10))
-        toggle.tap()
-        tap(app.alerts.buttons.matching(identifier: "sync.disable").firstMatch)
+        tapWhenHittable(toggle)
+        let confirmation = app.alerts.firstMatch
+        XCTAssertTrue(confirmation.waitForExistence(timeout: 20))
+        // Match exactly so the destructive "Turn Off & Delete…" cannot be selected.
+        let disable = NSPredicate(format: "identifier == %@ OR label == %@", "sync.disable", "Turn Off")
+        tapWhenHittable(confirmation.buttons.matching(disable).firstMatch)
+        XCTAssertTrue(confirmation.waitForNonExistence(timeout: 20))
         XCTAssertTrue(app.buttons["sync.now"].waitForNonExistence(timeout: 10))
         XCTAssertEqual(toggle.value as? String, "0")
         app.terminate()
