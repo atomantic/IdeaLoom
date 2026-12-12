@@ -40,10 +40,17 @@ final class IdeatorUITests: XCTestCase {
         return app.tabBars.buttons.matching(query).firstMatch
     }
 
-    private func addIdea(_ text: String, in app: XCUIApplication) {
-        let input = app.textFields["editor.input"]
+    private func enterIdea(_ text: String, into input: XCUIElement) {
         tap(input)
         input.typeText(text)
+        // A busy simulator may still be delivering keystrokes when typeText returns.
+        let entered = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", text), object: input)
+        wait(for: [entered], timeout: 15)
+        XCTAssertEqual(input.value as? String, text)
+    }
+
+    private func addIdea(_ text: String, in app: XCUIApplication) {
+        enterIdea(text, into: app.textFields["editor.input"])
         tap(app.buttons["editor.add"])
         XCTAssertTrue(app.staticTexts[text].waitForExistence(timeout: 10))
     }
@@ -84,9 +91,7 @@ final class IdeatorUITests: XCTestCase {
 
         // A widget tap must not replace an editor with unsaved input.
         let input = app.textFields["editor.input"]
-        tap(input)
-        input.typeText("Second thought")
-        XCTAssertEqual(input.value as? String, "Second thought")
+        enterIdea("Second thought", into: input)
         // XCUIApplication.open relaunches the app, so deliver the same URL in process.
         tap(app.buttons["editor.options"])
         tapWhenHittable(app.buttons["editor.testWidget"])
