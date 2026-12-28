@@ -165,3 +165,14 @@ Unit tests are in `IdeatorTests/`:
 UI tests are in `IdeatorUITests/`:
 - Test navigation flows
 - Test idea input
+
+CI runs the suite serially on a hosted iPhone simulator. Pull requests also run
+the draft-resume and failed Obsidian sync tests twice in separate invocations.
+The job summary lists each pass under its GitHub workflow attempt number.
+
+Failed runs upload a `simulator-failure-<run>-attempt-<attempt>` artifact for
+seven days. Open the relevant `.xcresult` in Xcode to see the failing activity
+and the accessibility attachment when the app is in the foreground. For a
+launch failure, check the app state attachment and any app or test runner crash
+report alongside `simulator.txt`. Compare the original attempt with any later
+workflow rerun. UI tests use disposable synthetic libraries.
