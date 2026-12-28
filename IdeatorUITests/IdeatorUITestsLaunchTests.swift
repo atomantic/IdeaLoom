@@ -19,7 +19,7 @@ final class IdeatorUITestsLaunchTests: XCTestCase {
 
     @MainActor
     func testLaunch() throws {
-        let app = XCUIApplication.isolated()
+        let app = isolatedApp()
         app.launch()
 
         XCTAssertTrue(app.buttons["home.dailyPrompt"].waitForExistence(timeout: 15))

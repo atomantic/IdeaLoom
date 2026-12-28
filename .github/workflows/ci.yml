@@ -8,13 +8,6 @@ on:
       - testflight
       - 'release/**'
 
-env:
-  IPHONEOS_DEPLOYMENT_TARGET: ${{ vars.IPHONEOS_DEPLOYMENT_TARGET }}
-  TEAM_ID:                  ${{ secrets.TEAM_ID }}
-  APPSTORE_API_KEY_ID:      ${{ secrets.APPSTORE_API_KEY_ID }}
-  APPSTORE_ISSUER_ID:       ${{ secrets.APPSTORE_ISSUER_ID }}
-  APPSTORE_API_PRIVATE_KEY: ${{ secrets.APPSTORE_API_PRIVATE_KEY }}
-
 jobs:
   ci:
     runs-on: macos-latest
@@ -93,9 +86,12 @@ jobs:
           echo "=== Available Devices ==="
           xcrun simctl list devices available
 
-      - name: Run unit tests
+      - name: Select and boot the test simulator
+        id: simulator
+        timeout-minutes: 6
         run: |
           set -euo pipefail
+          mkdir -p build/test-diagnostics
           # Use an exact device ID. A name match for iPhone 16 also matches 16e.
           DEVICE_ID=$(xcrun simctl list devices available -j | python3 -c '
           import json, sys
@@ -107,32 +103,98 @@ jobs:
           for runtime in sorted(runtimes, key=version, reverse=True):
               for device in devices[runtime]:
                   if device["isAvailable"] and device["name"].startswith("iPhone"):
+                      print("{} ({})".format(device["name"], runtime), file=sys.stderr)
                       print(device["udid"])
                       sys.exit(0)
           sys.exit("No available iPhone simulator")
-          ')
-          DESTINATION="platform=iOS Simulator,id=$DEVICE_ID"
-          echo "Using destination: $DESTINATION"
-          
-          xcodebuild test \
-            -project Ideator.xcodeproj \
-            -scheme Ideator \
-            -destination "$DESTINATION" \
-            -parallel-testing-enabled NO \
-            -destination-timeout 60 \
-            -configuration Debug \
-            -derivedDataPath build \
-            CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGNING_REQUIRED=NO \
-            -skipPackagePluginValidation \
-            -skipMacroValidation \
-            | xcbeautify
+          ' 2>build/test-diagnostics/simulator.txt)
+          echo "device_id=$DEVICE_ID" >> "$GITHUB_OUTPUT"
+          xcodebuild -version >> build/test-diagnostics/simulator.txt
+          cat build/test-diagnostics/simulator.txt
+          touch build/test-diagnostics/.started
+          xcrun simctl bootstatus "$DEVICE_ID" -b
+
+      - name: Run simulator tests and focused repetitions
+        id: tests
+        env:
+          DEVICE_ID: ${{ steps.simulator.outputs.device_id }}
+        run: |
+          set -euo pipefail
+          export NSUnbufferedIO=YES
+          printf '### Simulator tests (workflow attempt %s)\n\n' "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_STEP_SUMMARY"
+
+          run_tests() {
+            local pass="$1"
+            shift
+            if xcodebuild test \
+              -project Ideator.xcodeproj \
+              -scheme Ideator \
+              -destination "platform=iOS Simulator,id=$DEVICE_ID" \
+              -parallel-testing-enabled NO \
+              -destination-timeout 60 \
+              -configuration Debug \
+              -derivedDataPath build \
+              -resultBundlePath "build/test-diagnostics/$pass.xcresult" \
+              CODE_SIGNING_ALLOWED=NO \
+              CODE_SIGNING_REQUIRED=NO \
+              -skipPackagePluginValidation \
+              -skipMacroValidation \
+              "$@" | xcbeautify; then
+              printf -- '- %s passed\n' "$pass" >> "$GITHUB_STEP_SUMMARY"
+            else
+              local status=$?
+              printf -- '- %s failed (exit %s)\n' "$pass" "$status" >> "$GITHUB_STEP_SUMMARY"
+              return "$status"
+            fi
+          }
+
+          run_tests full-suite
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            for pass in focused-1 focused-2; do
+              run_tests "$pass" \
+                -only-testing:IdeatorUITests/IdeatorUITests/testResumeDraftCompleteOnceAndPersistHistory \
+                -only-testing:IdeatorUITests/IdeatorUITests/testFailedSyncShowsWarningAndCanBeDisabled
+            done
+          fi
+
+      - name: Collect app and test runner crash reports
+        if: failure() && (steps.simulator.outcome == 'failure' || steps.tests.outcome == 'failure')
+        env:
+          DEVICE_ID: ${{ steps.simulator.outputs.device_id }}
+        run: |
+          set -euo pipefail
+          diagnostics=build/test-diagnostics
+          [ -f "$diagnostics/.started" ] || exit 0
+          mkdir -p "$diagnostics/crashes"
+          # Hosted CI runs only synthetic libraries. Copy recent app-specific
+          # reports, without the simulator data directory or a system log dump.
+          for directory in "$HOME/Library/Logs/DiagnosticReports" \
+            "$HOME/Library/Developer/CoreSimulator/Devices/$DEVICE_ID/data/Library/Logs/CrashReporter"; do
+            [ -d "$directory" ] || continue
+            find "$directory" -type f -newer "$diagnostics/.started" \
+              \( -name 'Ideator*.ips' -o -name 'Ideator*.crash' \) \
+              -exec cp -n {} "$diagnostics/crashes/" \;
+          done
+
+      - name: Upload simulator failure diagnostics
+        if: failure() && (steps.simulator.outcome == 'failure' || steps.tests.outcome == 'failure')
+        uses: actions/upload-artifact@v4
+        with:
+          name: simulator-failure-${{ github.run_id }}-attempt-${{ github.run_attempt }}
+          path: build/test-diagnostics/
+          retention-days: 7
 
   cd:
     runs-on: macos-latest
     name: Build and Deploy to TestFlight
     needs: ci
     if: github.event_name == 'push' && needs.ci.outputs.version_changed == 'true' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/testflight' || startsWith(github.ref, 'refs/heads/release/'))
+    env:
+      IPHONEOS_DEPLOYMENT_TARGET: ${{ vars.IPHONEOS_DEPLOYMENT_TARGET }}
+      TEAM_ID:                  ${{ secrets.TEAM_ID }}
+      APPSTORE_API_KEY_ID:      ${{ secrets.APPSTORE_API_KEY_ID }}
+      APPSTORE_ISSUER_ID:       ${{ secrets.APPSTORE_ISSUER_ID }}
+      APPSTORE_API_PRIVATE_KEY: ${{ secrets.APPSTORE_API_PRIVATE_KEY }}
     
     steps:
       - uses: actions/checkout@v4

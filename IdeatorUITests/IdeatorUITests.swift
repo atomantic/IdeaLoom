@@ -1,12 +1,23 @@
 import XCTest
 
 @MainActor
-extension XCUIApplication {
+extension XCTestCase {
     /// The same instance reuses its own library on relaunch. A new test always starts empty.
-    static func isolated(blockedVault: Bool = false) -> XCUIApplication {
+    func isolatedApp(blockedVault: Bool = false) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchEnvironment["IDEALOOM_UI_TEST_ID"] = UUID().uuidString
         if blockedVault { app.launchEnvironment["IDEALOOM_BLOCKED_VAULT"] = "1" }
+        addTeardownBlock { [weak self] in
+            guard let self, (self.testRun?.totalFailureCount ?? 0) > 0 else { return }
+            let state = app.state
+            // Querying the accessibility tree of an app that never launched
+            // can introduce another XCTest failure and bury the launch issue.
+            let snapshot = state == .runningForeground ? app.debugDescription : "App state: \(state)"
+            let attachment = XCTAttachment(string: snapshot)
+            attachment.name = "App state and accessibility hierarchy"
+            attachment.lifetime = .keepAlways
+            self.add(attachment)
+        }
         return app
     }
 }
@@ -55,17 +66,25 @@ final class IdeatorUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts[text].waitForExistence(timeout: 10))
     }
 
+    private func launchToHome(_ app: XCUIApplication) {
+        XCTContext.runActivity(named: "Launch the app and wait for the library") { _ in
+            app.launch()
+            XCTAssertTrue(app.buttons["home.dailyPrompt"].waitForExistence(timeout: 30),
+                          "App launched but Home never became ready")
+        }
+    }
+
     func testLandscapeIdeaEntryKeepsAddButtonAboveKeyboard() {
         XCUIDevice.shared.orientation = .landscapeLeft
         defer { XCUIDevice.shared.orientation = .portrait }
-        let app = XCUIApplication.isolated()
+        let app = isolatedApp()
         app.launch()
         tap(app.buttons["home.dailyPrompt"])
         addIdea("Landscape thought", in: app)
     }
 
     func testWidgetColdLaunchOpensDailyPrompt() throws {
-        let app = XCUIApplication.isolated()
+        let app = isolatedApp()
         app.open(try XCTUnwrap(URL(string: "idealoom://start")))
         XCTAssertTrue(app.textFields["editor.input"].waitForExistence(timeout: 20))
         XCTAssertFalse(app.buttons["editor.complete"].isEnabled)
@@ -73,17 +92,20 @@ final class IdeatorUITests: XCTestCase {
 
     func testResumeDraftCompleteOnceAndPersistHistory() {
         XCUIDevice.shared.orientation = .portrait
-        let app = XCUIApplication.isolated()
-        app.launch()
+        let app = isolatedApp()
+        launchToHome(app)
         tap(app.buttons["home.dailyPrompt"])
         addIdea("First thought", in: app)
         tap(app.buttons["editor.options"])
         tapWhenHittable(app.buttons["editor.saveDraft"])
+        XCTAssertTrue(app.textFields["editor.input"].waitForNonExistence(timeout: 15),
+                      "Save Draft did not dismiss the editor")
 
         let drafts = tab("Drafts", in: app)
-        tap(drafts)
+        XCTAssertTrue(drafts.waitForExistence(timeout: 15), "Drafts tab missing after saving")
         // UIKit localizes the badge as "1 item" on some releases.
-        XCTAssertEqual((drafts.value as? String)?.filter(\.isNumber), "1")
+        XCTAssertEqual((drafts.value as? String)?.filter(\.isNumber), "1", "Draft badge after save")
+        openDraftsTab(drafts, in: app)
         tap(app.buttons["drafts.row"])
         let first = app.staticTexts["editor.idea.0"]
         XCTAssertTrue(first.waitForExistence(timeout: 10))
@@ -105,8 +127,8 @@ final class IdeatorUITests: XCTestCase {
         XCTAssertTrue((drafts.value as? String ?? "").isEmpty)
 
         app.terminate()
-        app.launch()
-        tap(drafts)
+        launchToHome(app)
+        openDraftsTab(drafts, in: app)
         XCTAssertTrue(app.staticTexts["drafts.empty"].waitForExistence(timeout: 10))
         XCTAssertTrue((drafts.value as? String ?? "").isEmpty)
         tap(tab("History", in: app))
@@ -117,10 +139,16 @@ final class IdeatorUITests: XCTestCase {
         XCTAssertTrue(rows.firstMatch.label.contains("Second thought"))
     }
 
+    private func openDraftsTab(_ drafts: XCUIElement, in app: XCUIApplication) {
+        tapWhenHittable(drafts)
+        XCTAssertTrue(app.navigationBars["Drafts"].waitForExistence(timeout: 15),
+                      "Drafts tab was tapped but the Drafts screen did not open")
+    }
+
     private func openSyncSettings(in app: XCUIApplication) -> XCUIElement {
         // The launch configuration tests can leave the device in landscape.
         XCUIDevice.shared.orientation = .portrait
-        app.launch()
+        launchToHome(app)
         tapWhenHittable(tab("Settings", in: app))
         XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 30))
         let match = NSPredicate(format: "identifier == %@ OR label == %@", "settings.obsidian", "Obsidian Sync")
@@ -142,7 +170,7 @@ final class IdeatorUITests: XCTestCase {
     }
 
     func testCancellingFolderSelectionLeavesSyncOff() {
-        let app = XCUIApplication.isolated()
+        let app = isolatedApp()
         let toggle = openSyncSettings(in: app)
         toggle.tap()
         tap(app.buttons["sync.cancelPicker"])
@@ -152,7 +180,7 @@ final class IdeatorUITests: XCTestCase {
     }
 
     func testFailedSyncShowsWarningAndCanBeDisabled() {
-        let app = XCUIApplication.isolated(blockedVault: true)
+        let app = isolatedApp(blockedVault: true)
         let toggle = openSyncSettings(in: app)
         tap(app.buttons["sync.now"])
         let result = app.alerts.firstMatch
@@ -175,7 +203,7 @@ final class IdeatorUITests: XCTestCase {
     }
 
     func testLaunchPerformance() {
-        let app = XCUIApplication.isolated()
+        let app = isolatedApp()
         if let raw = ProcessInfo.processInfo.environment["IDEALOOM_LAUNCH_SIZE"], let size = Int(raw) {
             XCTAssertTrue([100, 1000, 10000].contains(size))
             app.launchEnvironment["IDEALOOM_FIXTURE_SIZE"] = raw
